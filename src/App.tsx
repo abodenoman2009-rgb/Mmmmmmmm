@@ -5,6 +5,8 @@ import {
   Film,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
   Save,
   Search,
   Sparkles,
@@ -25,7 +27,7 @@ import {
   DEFAULT_EQ,
   formatTimecode,
 } from './audio/dspMath';
-import { getFilterById } from './audio/filtersCatalog';
+import { getFilterById, getToneProfileById } from './audio/filtersCatalog';
 import { synthesizeSfxBlob } from './audio/sfxSynthesizer';
 import { ExportModal } from './components/ExportModal';
 import { FiltersPanel } from './components/FiltersPanel';
@@ -55,9 +57,11 @@ import {
 import {
   createDefaultTracks,
   duplicateClip,
+  getNextRepeatMode,
   getTimelineDuration,
   mergeWithNextClipOnTrack,
   moveClip,
+  resolvePlaybackEndAction,
   splitClipAtTime,
   trimClip,
 } from './timeline/timelineLogic';
@@ -70,6 +74,7 @@ import type {
   Language,
   MediaAsset,
   ProjectRecord,
+  RepeatMode,
   SfxDefinition,
   TimelineClip,
   TimelineTrack,
@@ -110,15 +115,57 @@ export default function App() {
   // DSP State
   const [activeFilterIds, setActiveFilterIds] = useState<string[]>([]);
   const [filterIntensities, setFilterIntensities] = useState<Record<string, number>>({});
+  const [activeToneProfileId, setActiveToneProfileId] = useState<string | null>(null);
+  const [toneStrength, setToneStrength] = useState<number>(1);
+  const [combineFiltersMode, setCombineFiltersMode] = useState<boolean>(false);
   const [manualParams, setManualParams] = useState<DspParams>(() => ({
     ...DEFAULT_DSP_PARAMS,
     eq: { ...DEFAULT_EQ },
   }));
+  const [manualOverrides, setManualOverrides] = useState<Partial<Omit<DspParams, 'eq'>>>({});
   const [bypassDsp, setBypassDsp] = useState(false);
+
+  // Favorites, Usage Stats & Custom SFX
+  const [favoriteFilterIds, setFavoriteFilterIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('audioStudioFavFilters');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [favoriteSfxIds, setFavoriteSfxIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('audioStudioFavSfx');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [usageCounts, setUsageCounts] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('audioStudioUsageCounts');
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [customSfxItems, setCustomSfxItems] = useState<SfxDefinition[]>([]);
+  const [previewingFilterId, setPreviewingFilterId] = useState<string | null>(null);
+  const [previewingSfxId, setPreviewingSfxId] = useState<string | null>(null);
 
   // Transport State
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => {
+    try {
+      const saved = localStorage.getItem('audioStudioRepeatMode');
+      if (saved === 'off' || saved === 'once' || saved === 'infinite') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'off';
+  });
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
@@ -145,8 +192,17 @@ export default function App() {
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const meterCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const playRafRef = useRef<number | null>(null);
-  const playStartPerfRef = useRef<number>(0);
-  const playStartHeadRef = useRef<number>(0);
+  const playLastPerfRef = useRef<number>(0);
+  const playHeadAccumRef = useRef<number>(0);
+  const liveSpeedRef = useRef<number>(1);
+  const repeatModeRef = useRef<RepeatMode>(repeatMode);
+  const completedLoopsRef = useRef<number>(0);
+  const decodedBuffersRef = useRef<Map<string, AudioBuffer>>(new Map());
+  const lastLoopWrapPerfRef = useRef<number>(0);
+  const tracksRef = useRef<TimelineTrack[]>(tracks);
+  const clipsRef = useRef<TimelineClip[]>(clips);
+  const activeVideoAssetRef = useRef<MediaAsset | null>(null);
+  const totalDurationSecRef = useRef<number>(0);
 
   const copy = t(lang);
 
@@ -155,6 +211,43 @@ export default function App() {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
+
+  // Persist favorites & usage counts locally
+  useEffect(() => {
+    try {
+      localStorage.setItem('audioStudioFavFilters', JSON.stringify(favoriteFilterIds));
+    } catch {
+      // ignore storage quota
+    }
+  }, [favoriteFilterIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('audioStudioFavSfx', JSON.stringify(favoriteSfxIds));
+    } catch {
+      // ignore
+    }
+  }, [favoriteSfxIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('audioStudioUsageCounts', JSON.stringify(usageCounts));
+    } catch {
+      // ignore
+    }
+  }, [usageCounts]);
+
+  useEffect(() => {
+    repeatModeRef.current = repeatMode;
+    try {
+      localStorage.setItem('audioStudioRepeatMode', repeatMode);
+    } catch {
+      // ignore
+    }
+    if (videoPreviewRef.current) {
+      videoPreviewRef.current.loop = repeatMode === 'infinite';
+    }
+  }, [repeatMode]);
 
   // Load saved local projects & favorite presets on boot
   useEffect(() => {
@@ -167,15 +260,32 @@ export default function App() {
     [activeFilterIds]
   );
 
-  const effectiveParams = useMemo(
-    () => computeEffectiveDspParams(activeFilters, filterIntensities, manualParams),
-    [activeFilters, filterIntensities, manualParams]
+  const activeToneProfile = useMemo(
+    () => (activeToneProfileId ? getToneProfileById(activeToneProfileId) ?? null : null),
+    [activeToneProfileId]
   );
 
-  // Push live DSP updates immediately while playing
+  const effectiveParams = useMemo(
+    () =>
+      computeEffectiveDspParams(
+        activeFilters,
+        filterIntensities,
+        manualParams,
+        activeToneProfile,
+        toneStrength,
+        manualOverrides
+      ),
+    [activeFilters, filterIntensities, manualParams, activeToneProfile, toneStrength, manualOverrides]
+  );
+
+  // Push live DSP & playbackRate updates immediately without resetting video/audio position
   useEffect(() => {
+    liveSpeedRef.current = effectiveParams.speed;
     studioAudioEngine.updateLiveParams(effectiveParams, bypassDsp);
-  }, [effectiveParams, bypassDsp]);
+    if (videoPreviewRef.current && isPlaying) {
+      videoPreviewRef.current.playbackRate = effectiveParams.speed;
+    }
+  }, [effectiveParams, bypassDsp, isPlaying]);
 
   const totalDurationSec = useMemo(
     () => getTimelineDuration(clips, tracks),
@@ -190,6 +300,13 @@ export default function App() {
     if (videoClip) return assets.find((a) => a.id === videoClip.assetId) ?? null;
     return assets.find((a) => a.kind === 'video') ?? null;
   }, [clips, tracks, assets]);
+
+  useEffect(() => {
+    tracksRef.current = tracks;
+    clipsRef.current = clips;
+    activeVideoAssetRef.current = activeVideoAsset;
+    totalDurationSecRef.current = totalDurationSec;
+  }, [tracks, clips, activeVideoAsset, totalDurationSec]);
 
   const primaryWaveformAsset = useMemo(() => {
     const selected = clips.find((c) => c.id === selectedClipId);
@@ -241,11 +358,68 @@ export default function App() {
       playRafRef.current = null;
     }
     studioAudioEngine.stopAllPlayback();
+    setPreviewingFilterId(null);
+    setPreviewingSfxId(null);
     if (videoPreviewRef.current) {
       videoPreviewRef.current.pause();
     }
     setIsPlaying(false);
   }, []);
+
+  const performLoopRestart = useCallback(() => {
+    const restarted = studioAudioEngine.playTimelineImmediate(
+      tracksRef.current,
+      clipsRef.current,
+      (id) => decodedBuffersRef.current.get(id),
+      0,
+      liveSpeedRef.current,
+      false
+    );
+    if (!restarted) {
+      studioAudioEngine
+        .playTimeline(
+          tracksRef.current,
+          clipsRef.current,
+          (id) => decodedBuffersRef.current.get(id),
+          0,
+          liveSpeedRef.current,
+          false
+        )
+        .catch(() => {});
+    }
+
+    const vid = videoPreviewRef.current;
+    if (vid && activeVideoAssetRef.current) {
+      try {
+        if (vid.currentTime > 0.25) {
+          vid.currentTime = 0;
+        }
+        vid.playbackRate = liveSpeedRef.current;
+        vid.muted = true;
+        if (vid.paused) {
+          vid.play().catch(() => {});
+        }
+      } catch {
+        // ignore seek/autoplay edge cases on mobile browsers
+      }
+    }
+
+    playLastPerfRef.current = performance.now();
+    playHeadAccumRef.current = 0;
+    setPlayheadSec(0);
+  }, []);
+
+  const handleVideoNativeEnded = useCallback(() => {
+    if (playRafRef.current === null) return;
+    if (repeatModeRef.current === 'once' && completedLoopsRef.current < 1) {
+      const now = performance.now();
+      if (now - lastLoopWrapPerfRef.current > 180) {
+        lastLoopWrapPerfRef.current = now;
+        completedLoopsRef.current += 1;
+        performLoopRestart();
+      }
+    }
+  }, [performLoopRestart]);
 
   const startPlaybackAt = useCallback(
     async (startSec: number) => {
@@ -258,30 +432,34 @@ export default function App() {
         const asset = assetMap.get(clip.assetId);
         if (!asset || bufMap.has(asset.id)) continue;
         try {
-          const buf = await studioAudioEngine.decodeBlob(asset.id, asset.blob);
+          const cached = decodedBuffersRef.current.get(asset.id);
+          const buf = cached ?? (await studioAudioEngine.decodeBlob(asset.id, asset.blob));
           bufMap.set(asset.id, buf);
+          decodedBuffersRef.current.set(asset.id, buf);
         } catch {
           // silent video clip
         }
       }
 
       const safeStart = startSec >= totalDurationSec - 0.05 ? 0 : Math.max(0, startSec);
+      const currentSpeed = liveSpeedRef.current;
       await studioAudioEngine.playTimeline(
         tracks,
         clips,
         (id) => bufMap.get(id),
         safeStart,
-        effectiveParams.speed,
+        currentSpeed,
         false
       );
 
       if (videoPreviewRef.current && activeVideoAsset) {
         try {
+          videoPreviewRef.current.loop = repeatModeRef.current === 'infinite';
           videoPreviewRef.current.currentTime = Math.min(
             activeVideoAsset.duration,
             safeStart
           );
-          videoPreviewRef.current.playbackRate = effectiveParams.speed;
+          videoPreviewRef.current.playbackRate = currentSpeed;
           videoPreviewRef.current.muted = true;
           await videoPreviewRef.current.play().catch(() => {});
         } catch {
@@ -289,18 +467,35 @@ export default function App() {
         }
       }
 
-      playStartPerfRef.current = performance.now();
-      playStartHeadRef.current = safeStart;
+      playLastPerfRef.current = performance.now();
+      playHeadAccumRef.current = safeStart;
+      lastLoopWrapPerfRef.current = performance.now();
       setPlayheadSec(safeStart);
       setIsPlaying(true);
 
       const tick = () => {
-        const elapsed =
-          ((performance.now() - playStartPerfRef.current) / 1000) * effectiveParams.speed;
-        const nextHead = playStartHeadRef.current + elapsed;
+        const now = performance.now();
+        const dtSec = Math.min(0.1, Math.max(0, (now - playLastPerfRef.current) / 1000));
+        playLastPerfRef.current = now;
+        playHeadAccumRef.current += dtSec * liveSpeedRef.current;
+        const nextHead = playHeadAccumRef.current;
         drawMeterFrame();
 
-        if (nextHead >= Math.max(0.5, totalDurationSec)) {
+        if (nextHead >= Math.max(0.5, totalDurationSecRef.current)) {
+          const { action, nextCompletedLoops } = resolvePlaybackEndAction(
+            repeatModeRef.current,
+            completedLoopsRef.current
+          );
+          if (action === 'loop') {
+            if (now - lastLoopWrapPerfRef.current > 180) {
+              lastLoopWrapPerfRef.current = now;
+              completedLoopsRef.current = nextCompletedLoops;
+              performLoopRestart();
+            }
+            playRafRef.current = requestAnimationFrame(tick);
+            return;
+          }
+          completedLoopsRef.current = 0;
           stopPlayback();
           setPlayheadSec(0);
           return;
@@ -315,10 +510,10 @@ export default function App() {
       assets,
       tracks,
       totalDurationSec,
-      effectiveParams.speed,
       activeVideoAsset,
       stopPlayback,
       drawMeterFrame,
+      performLoopRestart,
     ]
   );
 
@@ -326,6 +521,7 @@ export default function App() {
     if (isPlaying) {
       stopPlayback();
     } else if (clips.length > 0) {
+      completedLoopsRef.current = 0;
       startPlaybackAt(playheadSec);
     } else {
       await handleLoadDemoSample();
@@ -335,6 +531,7 @@ export default function App() {
   const handleSeek = (sec: number) => {
     const clamped = Math.max(0, Math.min(Math.max(1, totalDurationSec), sec));
     setPlayheadSec(clamped);
+    playHeadAccumRef.current = clamped;
     if (videoPreviewRef.current && activeVideoAsset) {
       videoPreviewRef.current.currentTime = Math.min(activeVideoAsset.duration, clamped);
     }
@@ -584,14 +781,31 @@ export default function App() {
     }
   };
 
+  const bumpUsage = useCallback((id: string) => {
+    setUsageCounts((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+  }, []);
+
+  const handleStopPreview = useCallback(() => {
+    studioAudioEngine.stopAllPlayback();
+    setPreviewingFilterId(null);
+    setPreviewingSfxId(null);
+    if (videoPreviewRef.current) {
+      videoPreviewRef.current.pause();
+    }
+    setIsPlaying(false);
+  }, []);
+
   const handlePreviewFilter = async (filterId: string) => {
     const filter = getFilterById(filterId);
     if (!filter) return;
     if (!activeFilterIds.includes(filterId)) {
-      setActiveFilterIds((prev) => [...prev, filterId]);
+      setActiveFilterIds((prev) => (combineFiltersMode ? [...prev, filterId] : [filterId]));
       setFilterIntensities((prev) => ({ ...prev, [filterId]: 1 }));
+      bumpUsage(filterId);
     }
     setBypassDsp(false);
+    setPreviewingSfxId(null);
+    setPreviewingFilterId(filterId);
 
     let targetAsset = primaryWaveformAsset;
     if (!targetAsset) {
@@ -600,13 +814,54 @@ export default function App() {
       addAssetToTimeline(targetAsset, 'track-video-audio');
     }
     const buf = await studioAudioEngine.decodeBlob(targetAsset.id, targetAsset.blob);
-    await studioAudioEngine.playPreviewBuffer(buf, 0, true, effectiveParams.speed);
+    await studioAudioEngine.playPreviewBuffer(
+      buf,
+      0,
+      true,
+      effectiveParams.speed,
+      () => setPreviewingFilterId((prev) => (prev === filterId ? null : prev))
+    );
   };
 
   const handlePreviewSfx = async (sfx: SfxDefinition) => {
+    bumpUsage(sfx.id);
+    setPreviewingFilterId(null);
+    setPreviewingSfxId(sfx.id);
     const blob = await synthesizeSfxBlob(sfx);
     const buf = await studioAudioEngine.decodeBlob(sfx.id, blob);
-    await studioAudioEngine.playPreviewBuffer(buf, 0, false, 1);
+    await studioAudioEngine.playPreviewBuffer(buf, 0, false, 1, () =>
+      setPreviewingSfxId((prev) => (prev === sfx.id ? null : prev))
+    );
+  };
+
+  const handleImportCustomSfx = async (file: File) => {
+    if (!isSupportedMediaFile(file)) {
+      setErrorNotice(
+        lang === 'ar'
+          ? 'صيغة المؤثر غير مدعومة. استخدم WAV أو MP3 أو OGG أو M4A أو AAC.'
+          : 'Unsupported SFX file. Please use WAV, MP3, OGG, M4A, or AAC.'
+      );
+      return;
+    }
+    const asset = await importMediaBlob(file, file.name, 'audio');
+    const customSfx: SfxDefinition = {
+      id: `custom-sfx-${Date.now().toString(36)}`,
+      category: 'custom',
+      nameAr: file.name.replace(/\.[^.]+$/, ''),
+      nameEn: file.name.replace(/\.[^.]+$/, ''),
+      descriptionAr: 'ملف صوتي مخصص مستورد محلياً من جهازك.',
+      descriptionEn: 'Locally imported custom audio effect.',
+      iconName: 'Music',
+      duration: Math.max(0.2, asset.duration),
+      synthType: 'custom',
+      customBlob: file,
+    };
+    setCustomSfxItems((prev) => [customSfx, ...prev]);
+    showToast(
+      lang === 'ar'
+        ? `تمت إضافة "${customSfx.nameAr}" إلى مكتبة المؤثرات`
+        : `Added "${customSfx.nameEn}" to custom SFX`
+    );
   };
 
   const handleAddSfxToTimeline = async (sfx: SfxDefinition) => {
@@ -684,7 +939,9 @@ export default function App() {
     assets.forEach((a) => {
       URL.revokeObjectURL(a.objectUrl);
       studioAudioEngine.evictDecodedAsset(a.id);
+      decodedBuffersRef.current.delete(a.id);
     });
+    completedLoopsRef.current = 0;
     setProjectId(project.id);
     setProjectName(project.name);
     setAssets(loadedAssets);
@@ -693,6 +950,7 @@ export default function App() {
     setActiveFilterIds(project.activeFilterIds);
     setFilterIntensities(project.filterIntensities);
     setManualParams(project.manualParams);
+    setManualOverrides({});
     setSelectedClipId(project.clips[0]?.id ?? null);
     setPlayheadSec(0);
     setActiveTab('voice-filters');
@@ -709,7 +967,9 @@ export default function App() {
     assets.forEach((a) => {
       URL.revokeObjectURL(a.objectUrl);
       studioAudioEngine.evictDecodedAsset(a.id);
+      decodedBuffersRef.current.delete(a.id);
     });
+    completedLoopsRef.current = 0;
     setProjectId(`proj-${Date.now().toString(36)}`);
     setProjectName(lang === 'ar' ? 'مشروع استوديو جديد' : 'New Studio Project');
     setAssets([]);
@@ -717,7 +977,10 @@ export default function App() {
     setClips([]);
     setActiveFilterIds([]);
     setFilterIntensities({});
+    setActiveToneProfileId(null);
+    setToneStrength(1);
     setManualParams({ ...DEFAULT_DSP_PARAMS, eq: { ...DEFAULT_EQ } });
+    setManualOverrides({});
     setBypassDsp(false);
     setSelectedClipId(null);
     setPlayheadSec(0);
@@ -780,7 +1043,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".mp3,.wav,.m4a,.aac,.mp4,.mov,.webm,audio/*,video/*"
+        accept=".mp3,.wav,.ogg,.m4a,.aac,.mp4,.mov,.webm,audio/*,video/*"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -943,8 +1206,10 @@ export default function App() {
                 preload="auto"
                 playsInline
                 muted
+                loop={repeatMode === 'infinite'}
+                onEnded={handleVideoNativeEnded}
                 onLoadedMetadata={(e) => {
-                  if (e.currentTarget.currentTime === 0) {
+                  if (e.currentTarget.currentTime === 0 && !isPlaying && playheadSec === 0) {
                     e.currentTarget.currentTime = 0.15;
                   }
                 }}
@@ -1017,10 +1282,10 @@ export default function App() {
           )}
 
           {/* Minimalist Transport Bar matching Screenshot */}
-          <div className="mx-auto w-full max-w-[360px] sm:max-w-[440px] lg:max-w-full flex items-center justify-between gap-2 py-2 px-1">
+          <div className="mx-auto w-full max-w-[374px] sm:max-w-[440px] lg:max-w-full flex items-center justify-between gap-1 sm:gap-2 py-2 px-0.5 sm:px-1">
             {/* Start side: Timecode & Save Local */}
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span dir="ltr" className="text-[11px] text-slate-300 tabular-nums">
+            <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0 shrink-0">
+              <span dir="ltr" className="text-[10px] sm:text-[11px] text-slate-300 tabular-nums whitespace-nowrap shrink-0">
                 {formatTimecode(playheadSec)} / {formatTimecode(totalDurationSec)}
               </span>
               <button
@@ -1028,34 +1293,112 @@ export default function App() {
                 onClick={handleSaveLocalProject}
                 aria-label={copy.saveLocal}
                 title={copy.saveLocal}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-[#282A30] hover:text-white"
+                className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-[#282A30] hover:text-white"
               >
                 <Save className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Center: Play / Pause */}
-            <button
-              type="button"
-              onClick={handleTogglePlay}
-              aria-label={isPlaying ? copy.pause : copy.play}
-              className="flex h-11 w-11 items-center justify-center rounded-full text-white hover:bg-[#282A30] transition-colors"
-            >
-              {isPlaying ? (
-                <Pause className="w-6 h-6 fill-current" />
-              ) : (
-                <Play className="w-6 h-6 fill-current" />
-              )}
-            </button>
+            {/* Center: Play / Pause + Independent Seamless Loop Mode Toggle */}
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                aria-label={isPlaying ? copy.pause : copy.play}
+                className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-full text-white hover:bg-[#282A30] transition-colors"
+              >
+                {isPlaying ? (
+                  <Pause className="w-5 h-5 sm:w-6 sm:h-6 fill-current" />
+                ) : (
+                  <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-current" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-repeat-mode={repeatMode}
+                aria-pressed={repeatMode !== 'off'}
+                aria-label={
+                  repeatMode === 'infinite'
+                    ? lang === 'ar'
+                      ? 'تكرار مستمر'
+                      : 'Loop continuously'
+                    : repeatMode === 'once'
+                      ? lang === 'ar'
+                        ? 'تكرار مرة واحدة'
+                        : 'Loop once'
+                      : lang === 'ar'
+                        ? 'تشغيل عادي'
+                        : 'Repeat off'
+                }
+                title={
+                  repeatMode === 'infinite'
+                    ? lang === 'ar'
+                      ? 'تكرار مستمر (اضغط للتبديل إلى مرة واحدة)'
+                      : 'Infinite loop (click for once)'
+                    : repeatMode === 'once'
+                      ? lang === 'ar'
+                        ? 'تكرار مرة واحدة (اضغط للإيقاف)'
+                        : 'Loop once (click to turn off)'
+                      : lang === 'ar'
+                        ? 'تشغيل عادي (اضغط للتكرار المستمر)'
+                        : 'Repeat off (click for infinite loop)'
+                }
+                onClick={() => {
+                  completedLoopsRef.current = 0;
+                  setRepeatMode((prev) => {
+                    const next = getNextRepeatMode(prev);
+                    showToast(
+                      next === 'infinite'
+                        ? lang === 'ar'
+                          ? 'تم تفعيل التكرار المستمر للفيديو والصوت'
+                          : 'Infinite seamless loop enabled'
+                        : next === 'once'
+                          ? lang === 'ar'
+                            ? 'تم تفعيل التكرار مرة واحدة'
+                            : 'Single repeat enabled'
+                          : lang === 'ar'
+                            ? 'تم إيقاف التكرار (تشغيل عادي)'
+                            : 'Repeat turned off'
+                    );
+                    return next;
+                  });
+                }}
+                className={`relative flex h-8 sm:h-9 min-w-8 sm:min-w-9 items-center justify-center gap-1 rounded-lg px-1.5 sm:px-2 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  repeatMode !== 'off'
+                    ? 'bg-[#1AE1EE]/15 text-[#1AE1EE] ring-1 ring-[#1AE1EE]/50'
+                    : 'text-slate-300 hover:bg-[#282A30] hover:text-white'
+                }`}
+              >
+                {repeatMode === 'once' ? (
+                  <Repeat1 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Repeat className="w-4 h-4 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  {repeatMode === 'infinite'
+                    ? lang === 'ar'
+                      ? 'تكرار مستمر'
+                      : 'Loop'
+                    : repeatMode === 'once'
+                      ? lang === 'ar'
+                        ? 'مرة واحدة'
+                        : 'Loop ×1'
+                      : lang === 'ar'
+                        ? 'عادي'
+                        : 'Off'}
+                </span>
+              </button>
+            </div>
 
             {/* End side: Quick Demo / Diamond Sparkle + Quick A/B */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {assets.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setBypassDsp((b) => !b)}
                   aria-pressed={bypassDsp}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  className={`rounded-lg px-1.5 sm:px-2 py-1 text-[10px] sm:text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     bypassDsp
                       ? 'bg-amber-500/20 text-amber-300'
                       : 'bg-[#282A30] text-slate-200 hover:bg-[#32353E]'
@@ -1077,9 +1420,9 @@ export default function App() {
                 }}
                 aria-label={assets.length === 0 ? copy.loadDemo : copy.navSfx}
                 title={assets.length === 0 ? copy.loadDemo : copy.navSfx}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-200 hover:bg-[#282A30] hover:text-[#1AE1EE] transition-colors"
+                className="flex h-8 w-8 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg text-slate-200 hover:bg-[#282A30] hover:text-[#1AE1EE] transition-colors"
               >
-                <Sparkles className="w-5 h-5" />
+                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
             </div>
           </div>
@@ -1137,26 +1480,96 @@ export default function App() {
                 onSearchOpenChange={setFilterSearchOpen}
                 activeFilterIds={activeFilterIds}
                 filterIntensities={filterIntensities}
+                activeToneProfileId={activeToneProfileId}
+                toneStrength={toneStrength}
+                combineMode={combineFiltersMode}
+                favoriteFilterIds={favoriteFilterIds}
+                usageCounts={usageCounts}
+                previewingFilterId={previewingFilterId}
                 effectiveParams={effectiveParams}
                 bypassDsp={bypassDsp}
                 savedPresets={savedPresets}
                 onToggleFilter={(id) => {
-                  setActiveFilterIds((prev) =>
-                    prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-                  );
+                  const flt = getFilterById(id);
+                  if (flt) {
+                    setManualOverrides((prev) => {
+                      const next = { ...prev };
+                      for (const k of Object.keys(flt.params)) {
+                        delete (next as Record<string, unknown>)[k];
+                      }
+                      return next;
+                    });
+                  }
+                  setBypassDsp(false);
+                  setActiveFilterIds((prev) => {
+                    if (prev.includes(id)) {
+                      return prev.filter((x) => x !== id);
+                    }
+                    bumpUsage(id);
+                    return combineFiltersMode ? [...prev, id] : [id];
+                  });
                   setFilterIntensities((prev) => (prev[id] ? prev : { ...prev, [id]: 1 }));
                 }}
-                onChangeIntensity={(id, val) =>
-                  setFilterIntensities((prev) => ({ ...prev, [id]: val }))
-                }
-                onChangeManualParam={(key, val) =>
-                  setManualParams((prev) => ({ ...prev, [key]: val }))
-                }
+                onChangeIntensity={(id, val) => {
+                  const flt = getFilterById(id);
+                  if (flt) {
+                    setManualOverrides((prev) => {
+                      const next = { ...prev };
+                      for (const k of Object.keys(flt.params)) {
+                        delete (next as Record<string, unknown>)[k];
+                      }
+                      return next;
+                    });
+                  }
+                  setFilterIntensities((prev) => ({ ...prev, [id]: val }));
+                }}
+                onSelectToneProfile={(toneId) => {
+                  const profile = toneId ? getToneProfileById(toneId) : null;
+                  if (profile) {
+                    setManualOverrides((prev) => {
+                      const next = { ...prev };
+                      for (const k of Object.keys(profile.params)) {
+                        delete (next as Record<string, unknown>)[k];
+                      }
+                      return next;
+                    });
+                  }
+                  setActiveToneProfileId(toneId);
+                  setBypassDsp(false);
+                }}
+                onChangeToneStrength={(val) => {
+                  const profile = activeToneProfileId ? getToneProfileById(activeToneProfileId) : null;
+                  if (profile) {
+                    setManualOverrides((prev) => {
+                      const next = { ...prev };
+                      for (const k of Object.keys(profile.params)) {
+                        delete (next as Record<string, unknown>)[k];
+                      }
+                      return next;
+                    });
+                  }
+                  setToneStrength(val);
+                }}
+                onToggleCombineMode={() => setCombineFiltersMode((m) => !m)}
+                onToggleFavoriteFilter={(filterId) => {
+                  setFavoriteFilterIds((prev) =>
+                    prev.includes(filterId)
+                      ? prev.filter((x) => x !== filterId)
+                      : [...prev, filterId]
+                  );
+                }}
+                onChangeManualParam={(key, val) => {
+                  setManualOverrides((prev) => ({ ...prev, [key]: val }));
+                  setManualParams((prev) => ({ ...prev, [key]: val }));
+                }}
                 onPreviewFilter={handlePreviewFilter}
+                onStopPreview={handleStopPreview}
                 onToggleBypass={() => setBypassDsp((b) => !b)}
                 onClearAllFilters={() => {
                   setActiveFilterIds([]);
                   setFilterIntensities({});
+                  setActiveToneProfileId(null);
+                  setManualOverrides({});
                   setBypassDsp(false);
                 }}
                 onSavePreset={async (name) => {
@@ -1174,6 +1587,7 @@ export default function App() {
                 onApplyPreset={(preset) => {
                   setActiveFilterIds(preset.activeFilterIds);
                   setManualParams(preset.params);
+                  setManualOverrides({});
                   setBypassDsp(false);
                   showToast(lang === 'ar' ? `تم تطبيق: ${preset.name}` : `Applied: ${preset.name}`);
                 }}
@@ -1189,12 +1603,13 @@ export default function App() {
                 lang={lang}
                 params={effectiveParams}
                 bypassDsp={bypassDsp}
-                onChangeParam={(key, val) =>
+                onChangeParam={(key, val) => {
+                  setManualOverrides((prev) => ({ ...prev, [key]: val }));
                   setManualParams((prev) => ({
                     ...prev,
                     [key]: val,
-                  }))
-                }
+                  }));
+                }}
                 onChangeEq={(band: keyof EqBands, db: number) =>
                   setManualParams((prev) => ({
                     ...prev,
@@ -1205,7 +1620,10 @@ export default function App() {
                 onResetAll={() => {
                   setActiveFilterIds([]);
                   setFilterIntensities({});
+                  setActiveToneProfileId(null);
+                  setToneStrength(1);
                   setManualParams({ ...DEFAULT_DSP_PARAMS, eq: { ...DEFAULT_EQ } });
+                  setManualOverrides({});
                   setBypassDsp(false);
                 }}
               />
@@ -1225,6 +1643,7 @@ export default function App() {
                 onSeek={handleSeek}
                 onTogglePlay={handleTogglePlay}
                 onStop={() => {
+                  completedLoopsRef.current = 0;
                   stopPlayback();
                   setPlayheadSec(0);
                 }}
@@ -1283,8 +1702,19 @@ export default function App() {
             {activeTab === 'sfx' && (
               <SfxLibraryPanel
                 lang={lang}
+                customSfxItems={customSfxItems}
+                favoriteSfxIds={favoriteSfxIds}
+                usageCounts={usageCounts}
+                previewingSfxId={previewingSfxId}
                 onPreviewSfx={handlePreviewSfx}
+                onStopPreview={handleStopPreview}
                 onAddSfxToTimeline={handleAddSfxToTimeline}
+                onToggleFavoriteSfx={(sfxId) => {
+                  setFavoriteSfxIds((prev) =>
+                    prev.includes(sfxId) ? prev.filter((x) => x !== sfxId) : [...prev, sfxId]
+                  );
+                }}
+                onImportCustomSfx={handleImportCustomSfx}
               />
             )}
 
@@ -1321,6 +1751,7 @@ export default function App() {
                   if (s.activeFilterIds) setActiveFilterIds(s.activeFilterIds);
                   if (s.filterIntensities) setFilterIntensities(s.filterIntensities);
                   if (s.manualParams) setManualParams(s.manualParams);
+                  setManualOverrides({});
                   setProjectName(cp.name);
                   setActiveTab('voice-filters');
                   showToast(

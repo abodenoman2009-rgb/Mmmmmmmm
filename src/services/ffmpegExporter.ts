@@ -130,13 +130,19 @@ export async function exportProjectLocally(params: {
 
   const ch0 = mixedAudioBuffer.getChannelData(0);
   const ch1 = mixedAudioBuffer.numberOfChannels > 1 ? mixedAudioBuffer.getChannelData(1) : ch0;
-  const wavBytes = encodePcmWav([ch0, ch1], mixedAudioBuffer.sampleRate);
+  const targetBitDepth: 16 | 24 =
+    options.format === 'wav'
+      ? (options.wavBitDepth ?? 24)
+      : options.format === 'flac'
+        ? 24
+        : 16;
+  const wavBytes = encodePcmWav([ch0, ch1], mixedAudioBuffer.sampleRate, targetBitDepth);
 
   const safeTitle = (projectName || 'audio-studio-pro').replace(/[^\w\u0600-\u06FF-]+/g, '_');
 
   // 1. Direct verified PCM WAV export (works 100% offline with zero external WASM fetch)
   if (options.format === 'wav') {
-    onProgress(100, 'تم التحقق من سلامة ملف WAV بنجاح');
+    onProgress(100, `تم التحقق من سلامة ملف WAV (${targetBitDepth}-bit / 48kHz) بنجاح`);
     const wavBlob = new Blob([wavBytes.slice().buffer], { type: 'audio/wav' });
     if (wavBlob.size <= 44) {
       throw new Error('ملف WAV الناتج فارغ. تأكد من وجود مقاطع صوتية غير مكتومة.');
@@ -150,7 +156,7 @@ export async function exportProjectLocally(params: {
     };
   }
 
-  // 2. FFmpeg.wasm local transcoding for MP3, AAC, MP4, WEBM
+  // 2. FFmpeg.wasm local transcoding for MP3, AAC, FLAC, MP4, WEBM
   onProgress(30, 'جاري تحميل محرك FFmpeg.wasm عند الحاجة...');
   const ffmpeg = await getLoadedFfmpeg();
   const { fetchFile } = await import('@ffmpeg/util');
@@ -164,24 +170,42 @@ export async function exportProjectLocally(params: {
   try {
     await ffmpeg.writeFile('mix.wav', wavBytes);
 
-    if (options.audioOnly || options.format === 'mp3' || options.format === 'aac') {
-      const ext = options.format === 'aac' ? 'm4a' : 'mp3';
+    if (
+      options.audioOnly ||
+      options.format === 'mp3' ||
+      options.format === 'aac' ||
+      options.format === 'flac'
+    ) {
+      const ext =
+        options.format === 'aac'
+          ? 'm4a'
+          : options.format === 'flac'
+            ? 'flac'
+            : 'mp3';
       const outFile = `output.${ext}`;
       const args =
         options.format === 'aac'
           ? ['-i', 'mix.wav', '-c:a', 'aac', '-b:a', `${options.audioBitrateKbps}k`, outFile]
-          : ['-i', 'mix.wav', '-c:a', 'libmp3lame', '-b:a', `${options.audioBitrateKbps}k`, outFile];
+          : options.format === 'flac'
+            ? ['-i', 'mix.wav', '-c:a', 'flac', outFile]
+            : ['-i', 'mix.wav', '-c:a', 'libmp3lame', '-b:a', `${options.audioBitrateKbps}k`, outFile];
 
       const code = await ffmpeg.exec(args);
       if (code !== 0) throw new Error(`فشل ترميز الصوت (${options.format.toUpperCase()}) في FFmpeg.`);
 
       const outData = await ffmpeg.readFile(outFile);
       const outBytes = outData instanceof Uint8Array ? outData : new TextEncoder().encode(String(outData));
+      await ffmpeg.deleteFile(outFile).catch(() => {});
       if (outBytes.byteLength < 128) {
         throw new Error('الملف المصدّر غير مكتمل أو فارغ.');
       }
 
-      const mimeType = options.format === 'aac' ? 'audio/mp4' : 'audio/mpeg';
+      const mimeType =
+        options.format === 'aac'
+          ? 'audio/mp4'
+          : options.format === 'flac'
+            ? 'audio/flac'
+            : 'audio/mpeg';
       onProgress(100, 'تم التحقق من نجاح التصدير');
       return {
         blob: new Blob([outBytes.slice().buffer], { type: mimeType }),

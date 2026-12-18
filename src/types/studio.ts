@@ -1,6 +1,18 @@
 export type Language = 'ar' | 'en';
 
-export type FilterCategory = 'human' | 'studio' | 'effects';
+export type RepeatMode = 'off' | 'once' | 'infinite';
+
+export type FilterCategory =
+  | 'human'
+  | 'male'
+  | 'female'
+  | 'studio'
+  | 'bass'
+  | 'echo_reverb'
+  | 'robot_ai'
+  | 'radio_phone'
+  | 'spatial'
+  | 'effects';
 
 export interface EqBands {
   hz60: number;   // -12 to +12 dB
@@ -11,29 +23,30 @@ export interface EqBands {
 }
 
 export interface DspParams {
-  volume: number;         // 0 to 2 (1 = 100%)
-  bass: number;           // -12 to +12 dB
-  treble: number;         // -12 to +12 dB
-  pitch: number;          // -12 to +12 semitones
-  speed: number;          // 0.5 to 2.0
-  echoMix: number;        // 0 to 1
-  echoDelay: number;      // 0.05 to 0.85 s
-  echoFeedback: number;   // 0 to 0.75
-  reverbMix: number;      // 0 to 1
-  reverbDecay: number;    // 0.3 to 3.8 s
-  noiseReduction: number; // 0 to 1
-  voiceClarity: number;   // 0 to 12 dB
+  volume: number;           // 0 to 2 (1 = 100%)
+  bass: number;             // -12 to +12 dB
+  treble: number;           // -12 to +12 dB
+  pitch: number;            // -12 to +12 semitones
+  speed: number;            // 0.5 to 2.0
+  stereoWidth: number;      // 0 (mono) to 2 (200% wide stereo)
+  echoMix: number;          // 0 to 1
+  echoDelay: number;        // 0.05 to 0.85 s
+  echoFeedback: number;     // 0 to 0.75
+  reverbMix: number;        // 0 to 1
+  reverbDecay: number;      // 0.3 to 3.8 s
+  noiseReduction: number;   // 0 to 1
+  voiceClarity: number;     // 0 to 12 dB
   compressorAmount: number; // 0 to 1
   limiterEnabled: boolean;
-  chorusMix: number;      // 0 to 1
-  chorusRate: number;     // 0.2 to 6 Hz
-  distortion: number;     // 0 to 1
-  ringModFreq: number;    // 0 to 1000 Hz
-  ringModMix: number;     // 0 to 1
-  vibratoRate: number;    // 0 to 15 Hz
-  vibratoDepth: number;   // 0 to 1
-  highpassHz: number;     // 20 to 1000 Hz
-  lowpassHz: number;      // 400 to 20000 Hz
+  chorusMix: number;        // 0 to 1
+  chorusRate: number;       // 0.2 to 6 Hz
+  distortion: number;       // 0 to 1
+  ringModFreq: number;      // 0 to 1000 Hz
+  ringModMix: number;       // 0 to 1
+  vibratoRate: number;      // 0 to 15 Hz
+  vibratoDepth: number;     // 0 to 1
+  highpassHz: number;       // 20 to 1000 Hz
+  lowpassHz: number;        // 400 to 20000 Hz
   eq: EqBands;
 }
 
@@ -45,8 +58,19 @@ export interface FilterDefinition {
   descriptionEn: string;
   category: FilterCategory;
   iconName: string;
+  featuredWeekly?: boolean;
   params: Partial<DspParams>;
   adjustableKeys: Array<keyof Omit<DspParams, 'eq' | 'limiterEnabled'>>;
+}
+
+export interface ToneWeightProfile {
+  id: string;
+  nameAr: string;
+  nameEn: string;
+  descriptionAr: string;
+  descriptionEn: string;
+  iconName: string;
+  params: Partial<DspParams>;
 }
 
 export interface CustomFilterPreset {
@@ -106,23 +130,36 @@ export interface MediaAsset {
 }
 
 export type SfxCategory =
+  | 'voice'
+  | 'music'
+  | 'bass'
+  | 'echo_reverb'
+  | 'studio_radio'
+  | 'robot_ai'
   | 'cinematic'
+  | 'electronic'
+  | 'sci_fi'
+  | 'gaming'
+  | 'radio_phone'
+  | 'spatial'
   | 'horror'
   | 'transitions'
-  | 'laughter'
-  | 'applause'
   | 'nature'
-  | 'rain_wind'
   | 'notifications'
-  | 'short_video';
+  | 'custom';
 
 export interface SfxDefinition {
   id: string;
   category: SfxCategory;
   nameAr: string;
   nameEn: string;
+  descriptionAr: string;
+  descriptionEn: string;
+  iconName: string;
   duration: number;
   synthType: string;
+  featuredWeekly?: boolean;
+  customBlob?: Blob;
 }
 
 export interface ProjectRecord {
@@ -137,11 +174,12 @@ export interface ProjectRecord {
   syncToCloud?: boolean;
 }
 
-export type ExportFormat = 'mp3' | 'wav' | 'aac' | 'mp4' | 'webm';
+export type ExportFormat = 'wav' | 'mp3' | 'aac' | 'flac' | 'mp4' | 'webm';
 export type VideoResolution = '720p' | '1080p' | '2k' | '4k';
 
 export interface ExportOptions {
   format: ExportFormat;
+  wavBitDepth?: 16 | 24;
   audioBitrateKbps: 128 | 192 | 256 | 320;
   resolution: VideoResolution;
   fps: 24 | 30 | 60;

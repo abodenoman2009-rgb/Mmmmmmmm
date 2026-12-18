@@ -1,5 +1,6 @@
 import { RotateCcw } from 'lucide-react';
 import { t } from '../i18n/translations';
+import { SmoothSlider } from './SmoothSlider';
 import type { DspParams, EqBands, Language } from '../types/studio';
 
 interface LiveControlsPanelProps {
@@ -36,6 +37,14 @@ export function LiveControlsPanel({
     { key: 'treble', label: copy.treble, min: -12, max: 12, step: 0.5, format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB` },
     { key: 'pitch', label: copy.pitch, min: -12, max: 12, step: 0.5, format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} st` },
     { key: 'speed', label: copy.speed, min: 0.5, max: 2.0, step: 0.05, format: (v) => `${v.toFixed(2)}x` },
+    {
+      key: 'stereoWidth',
+      label: copy.stereoWidth,
+      min: 0,
+      max: 2,
+      step: 0.05,
+      format: (v) => (v === 0 ? 'Mono (0%)' : `${Math.round(v * 100)}%`),
+    },
     { key: 'echoMix', label: copy.echo, min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` },
     { key: 'reverbMix', label: copy.reverb, min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` },
     { key: 'noiseReduction', label: copy.noiseReduction, min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` },
@@ -53,9 +62,16 @@ export function LiveControlsPanel({
   return (
     <div className="rounded-xl border border-white/10 bg-[#22242A] p-4 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
-        <h2 className="text-sm font-semibold text-white">
-          {lang === 'ar' ? 'لوحة التحكم الصوتية المباشرة (DSP)' : 'Live DSP Audio Console'}
-        </h2>
+        <div>
+          <h2 className="text-sm font-semibold text-white">
+            {lang === 'ar' ? 'لوحة التحكم الصوتية المباشرة (48kHz DSP)' : 'Live DSP Audio Console (48kHz)'}
+          </h2>
+          <p className="text-[11px] text-slate-400">
+            {lang === 'ar'
+              ? 'حماية تلقائية ضد التشبع (Anti-Clipping Limiter) ومعالجة Stereo/Mono حقيقية'
+              : 'Built-in Anti-Clipping Limiter & Mid/Side Stereo/Mono processing'}
+          </p>
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -80,27 +96,27 @@ export function LiveControlsPanel({
         </div>
       </div>
 
-      {/* Main 9 Live Sliders */}
+      {/* Main 10 Live Sliders */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-3">
         {controls.map((c) => {
           const val = params[c.key];
           return (
-            <div key={c.key} className="space-y-1">
+            <div key={c.key} className="space-y-0.5">
               <div className="flex items-center justify-between text-xs">
-                <label htmlFor={`live-ctrl-${c.key}`} className="text-slate-300 font-medium">
+                <span id={`live-ctrl-label-${c.key}`} className="text-slate-300 font-medium">
                   {c.label}
-                </label>
+                </span>
                 <span dir="ltr" className="tabular-nums text-[#1AE1EE]">{c.format(val)}</span>
               </div>
-              <input
+              <SmoothSlider
                 id={`live-ctrl-${c.key}`}
-                type="range"
                 min={c.min}
                 max={c.max}
                 step={c.step}
                 value={val}
-                onChange={(e) => onChangeParam(c.key, Number(e.target.value))}
-                className="studio-slider w-full"
+                onChange={(next) => onChangeParam(c.key, next)}
+                ariaLabelledBy={`live-ctrl-label-${c.key}`}
+                className="w-full"
               />
             </div>
           );
@@ -119,20 +135,19 @@ export function LiveControlsPanel({
             return (
               <div
                 key={band.key}
-                className="rounded-lg border border-white/10 bg-[#18191D] p-2.5 flex flex-col items-center gap-1.5"
+                className="rounded-lg border border-white/10 bg-[#18191D] p-2.5 flex flex-col items-center gap-1"
               >
                 <span dir="ltr" className="text-[11px] font-medium text-[#1AE1EE] tabular-nums">
                   {db > 0 ? `+${db.toFixed(0)}` : db.toFixed(0)} dB
                 </span>
-                <input
-                  type="range"
+                <SmoothSlider
                   min={-12}
                   max={12}
                   step={0.5}
                   value={db}
-                  aria-label={`EQ ${band.label}`}
-                  onChange={(e) => onChangeEq(band.key, Number(e.target.value))}
-                  className="studio-slider w-full"
+                  ariaLabel={`EQ ${band.label}`}
+                  onChange={(next) => onChangeEq(band.key, next)}
+                  className="w-full"
                 />
                 <span dir="ltr" className="text-[11px] text-slate-400 tabular-nums">{band.label}</span>
               </div>

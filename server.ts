@@ -5,7 +5,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import http from 'http';
 import jwt from 'jsonwebtoken';
 import path from 'path';
-import { getDbMode, initDatabase, store } from './server/db';
+import { getDbMode, initDatabase, store } from './server/db.ts';
 
 dotenv.config();
 

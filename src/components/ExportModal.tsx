@@ -39,7 +39,8 @@ export function ExportModal({
 }: ExportModalProps) {
   const [options, setOptions] = useState<ExportOptions>({
     format: 'wav',
-    audioBitrateKbps: 192,
+    wavBitDepth: 24,
+    audioBitrateKbps: 320,
     resolution: initialResolution,
     fps: 30,
     audioOnly: true,
@@ -151,8 +152,8 @@ export function ExportModal({
             <span className="text-xs font-medium text-slate-300">
               {lang === 'ar' ? 'صيغة التصدير' : 'Output Format'}
             </span>
-            <div className="grid grid-cols-5 gap-2">
-              {(['wav', 'mp3', 'aac', 'mp4', 'webm'] as ExportFormat[]).map((fmt) => (
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              {(['wav', 'flac', 'mp3', 'aac', 'mp4', 'webm'] as ExportFormat[]).map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
@@ -170,37 +171,64 @@ export function ExportModal({
             <p className="text-[11px] text-slate-400">
               {options.format === 'wav'
                 ? lang === 'ar'
-                  ? 'صوت WAV نقي غير مضغوط — يعمل 100% دون اتصال بالإنترنت.'
-                  : 'Uncompressed PCM WAV — works 100% offline with zero external WASM fetch.'
-                : lang === 'ar'
-                  ? 'يتم تحميل FFmpeg.wasm عند الحاجة فقط وتشفير الملف محلياً داخل متصفحك.'
-                  : 'Lazy-loads FFmpeg.wasm on demand and encodes locally in your browser.'}
+                  ? 'صوت WAV 48kHz نقي غير مضغوط (16-bit أو 24-bit Studio) — يعمل 100% دون اتصال.'
+                  : 'Uncompressed 48kHz PCM WAV (16-bit or 24-bit Studio) — works 100% offline.'
+                : options.format === 'flac'
+                  ? lang === 'ar'
+                    ? 'ضغط FLAC بدون فقدان جودة (Lossless 48kHz / 24-bit) عبر FFmpeg.wasm.'
+                    : 'Lossless 48kHz / 24-bit FLAC archival audio via FFmpeg.wasm.'
+                  : lang === 'ar'
+                    ? 'يتم تحميل FFmpeg.wasm عند الحاجة فقط وتشفير الملف محلياً داخل متصفحك.'
+                    : 'Lazy-loads FFmpeg.wasm on demand and encodes locally in your browser.'}
             </p>
           </div>
 
-          {/* Bitrate */}
+          {/* Bitrate / Bit Depth */}
           <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1.5 block">
-              <span className="text-xs font-medium text-slate-300">
-                {lang === 'ar' ? 'جودة الصوت (Bitrate)' : 'Audio Bitrate'}
-              </span>
-              <select
-                dir="ltr"
-                value={options.audioBitrateKbps}
-                onChange={(e) =>
-                  setOptions((p) => ({
-                    ...p,
-                    audioBitrateKbps: Number(e.target.value) as ExportOptions['audioBitrateKbps'],
-                  }))
-                }
-                className="w-full rounded-lg border border-[#263042] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100"
-              >
-                <option value={128}>128 kbps</option>
-                <option value={192}>192 kbps</option>
-                <option value={256}>256 kbps</option>
-                <option value={320}>320 kbps (Studio)</option>
-              </select>
-            </label>
+            {options.format === 'wav' ? (
+              <label className="space-y-1.5 block">
+                <span className="text-xs font-medium text-slate-300">
+                  {lang === 'ar' ? 'دقة البت (48kHz)' : 'WAV Bit Depth (48kHz)'}
+                </span>
+                <select
+                  dir="ltr"
+                  value={options.wavBitDepth ?? 24}
+                  onChange={(e) =>
+                    setOptions((p) => ({
+                      ...p,
+                      wavBitDepth: Number(e.target.value) as 16 | 24,
+                    }))
+                  }
+                  className="w-full rounded-lg border border-[#263042] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100"
+                >
+                  <option value={24}>24-bit Studio (48kHz)</option>
+                  <option value={16}>16-bit CD Standard (48kHz)</option>
+                </select>
+              </label>
+            ) : (
+              <label className="space-y-1.5 block">
+                <span className="text-xs font-medium text-slate-300">
+                  {lang === 'ar' ? 'جودة الصوت (Bitrate)' : 'Audio Bitrate'}
+                </span>
+                <select
+                  dir="ltr"
+                  value={options.audioBitrateKbps}
+                  disabled={options.format === 'flac'}
+                  onChange={(e) =>
+                    setOptions((p) => ({
+                      ...p,
+                      audioBitrateKbps: Number(e.target.value) as ExportOptions['audioBitrateKbps'],
+                    }))
+                  }
+                  className="w-full rounded-lg border border-[#263042] bg-[#0B0E14] px-3 py-2 text-xs text-slate-100 disabled:opacity-60"
+                >
+                  <option value={128}>128 kbps</option>
+                  <option value={192}>192 kbps</option>
+                  <option value={256}>256 kbps</option>
+                  <option value={320}>320 kbps (Studio)</option>
+                </select>
+              </label>
+            )}
 
             <div className="space-y-1.5">
               <span className="text-xs font-medium text-slate-300">

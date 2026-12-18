@@ -16,6 +16,7 @@ import {
 import { useRef, useState } from 'react';
 import { formatTimecode } from '../audio/dspMath';
 import { t } from '../i18n/translations';
+import { SmoothSlider } from './SmoothSlider';
 import type { Language, TimelineClip, TimelineTrack } from '../types/studio';
 
 interface TimelineEditorProps {
@@ -203,15 +204,14 @@ export function TimelineEditor({
 
           <div className="flex items-center gap-1.5 ps-2">
             <span className="text-[11px] text-slate-400">{lang === 'ar' ? 'تكبير' : 'Zoom'}</span>
-            <input
-              type="range"
+            <SmoothSlider
               min={32}
               max={140}
               step={4}
               value={pxPerSec}
-              aria-label="Timeline zoom"
-              onChange={(e) => setPxPerSec(Number(e.target.value))}
-              className="studio-slider w-20"
+              ariaLabel="Timeline zoom"
+              onChange={setPxPerSec}
+              className="w-24"
             />
           </div>
         </div>
@@ -258,49 +258,49 @@ export function TimelineEditor({
             </button>
           </div>
 
-          <label className="flex items-center gap-2">
-            <span className="text-slate-400">{copy.fadeIn}</span>
-            <input
-              type="range"
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 whitespace-nowrap">{copy.fadeIn}</span>
+            <SmoothSlider
               min={0}
               max={2.5}
               step={0.1}
               value={selectedClip.fadeIn}
-              onChange={(e) => onUpdateClipProps(selectedClip.id, { fadeIn: Number(e.target.value) })}
-              className="studio-slider w-20"
+              ariaLabel={copy.fadeIn}
+              onChange={(next) => onUpdateClipProps(selectedClip.id, { fadeIn: next })}
+              className="w-24"
             />
-            <span className="tabular-nums text-slate-200 w-9">{selectedClip.fadeIn.toFixed(1)}s</span>
-          </label>
+            <span dir="ltr" className="tabular-nums text-slate-200 w-9">{selectedClip.fadeIn.toFixed(1)}s</span>
+          </div>
 
-          <label className="flex items-center gap-2">
-            <span className="text-slate-400">{copy.fadeOut}</span>
-            <input
-              type="range"
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 whitespace-nowrap">{copy.fadeOut}</span>
+            <SmoothSlider
               min={0}
               max={2.5}
               step={0.1}
               value={selectedClip.fadeOut}
-              onChange={(e) => onUpdateClipProps(selectedClip.id, { fadeOut: Number(e.target.value) })}
-              className="studio-slider w-20"
+              ariaLabel={copy.fadeOut}
+              onChange={(next) => onUpdateClipProps(selectedClip.id, { fadeOut: next })}
+              className="w-24"
             />
-            <span className="tabular-nums text-slate-200 w-9">{selectedClip.fadeOut.toFixed(1)}s</span>
-          </label>
+            <span dir="ltr" className="tabular-nums text-slate-200 w-9">{selectedClip.fadeOut.toFixed(1)}s</span>
+          </div>
 
-          <label className="flex items-center gap-2">
-            <span className="text-slate-400">{lang === 'ar' ? 'صوت المقطع' : 'Clip Vol'}</span>
-            <input
-              type="range"
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 whitespace-nowrap">{lang === 'ar' ? 'صوت المقطع' : 'Clip Vol'}</span>
+            <SmoothSlider
               min={0}
               max={1.5}
               step={0.05}
               value={selectedClip.volume}
-              onChange={(e) => onUpdateClipProps(selectedClip.id, { volume: Number(e.target.value) })}
-              className="studio-slider w-20"
+              ariaLabel={lang === 'ar' ? 'صوت المقطع' : 'Clip Vol'}
+              onChange={(next) => onUpdateClipProps(selectedClip.id, { volume: next })}
+              className="w-24"
             />
-            <span className="tabular-nums text-slate-200 w-10">
+            <span dir="ltr" className="tabular-nums text-slate-200 w-10">
               {Math.round(selectedClip.volume * 100)}%
             </span>
-          </label>
+          </div>
         </div>
       )}
 
@@ -362,15 +362,15 @@ export function TimelineEditor({
               </div>
 
               <div className="flex items-center gap-2">
-                <input
-                  type="range"
+                <SmoothSlider
                   min={0}
                   max={1.5}
                   step={0.05}
                   value={track.volume}
-                  aria-label={`${track.nameEn} volume`}
-                  onChange={(e) => onUpdateTrack(track.id, { volume: Number(e.target.value) })}
-                  className="studio-slider flex-1"
+                  dir="ltr"
+                  ariaLabel={`${track.nameEn} volume`}
+                  onChange={(next) => onUpdateTrack(track.id, { volume: next })}
+                  className="flex-1 min-w-0"
                 />
                 <span className="text-[10px] tabular-nums text-slate-400 w-8 text-right">
                   {Math.round(track.volume * 100)}%

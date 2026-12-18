@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { TimelineClip } from '../types/studio';
 import {
+  computeSliderValueFromPointer,
   createDefaultTracks,
   duplicateClip,
+  getNextRepeatMode,
   getTimelineDuration,
   mergeWithNextClipOnTrack,
   moveClip,
+  resolvePlaybackEndAction,
   splitClipAtTime,
   trimClip,
 } from './timelineLogic';
@@ -68,4 +71,42 @@ test('getTimelineDuration accounts for track syncOffset', () => {
   tracks[1].syncOffset = 1.5;
   const dur = getTimelineDuration([sampleClip], tracks);
   assert.equal(dur, 6.5);
+});
+
+test('getNextRepeatMode cycles off -> infinite -> once -> off', () => {
+  assert.equal(getNextRepeatMode('off'), 'infinite');
+  assert.equal(getNextRepeatMode('infinite'), 'once');
+  assert.equal(getNextRepeatMode('once'), 'off');
+});
+
+test('resolvePlaybackEndAction handles off, once, and infinite modes accurately', () => {
+  assert.deepEqual(resolvePlaybackEndAction('off', 0), { action: 'stop', nextCompletedLoops: 0 });
+
+  assert.deepEqual(resolvePlaybackEndAction('once', 0), { action: 'loop', nextCompletedLoops: 1 });
+  assert.deepEqual(resolvePlaybackEndAction('once', 1), { action: 'stop', nextCompletedLoops: 0 });
+
+  for (let i = 0; i < 6; i++) {
+    assert.deepEqual(resolvePlaybackEndAction('infinite', i), {
+      action: 'loop',
+      nextCompletedLoops: i + 1,
+    });
+  }
+});
+
+test('computeSliderValueFromPointer maps LTR, RTL, clamping, steps, and zero-width safely', () => {
+  // LTR midpoint and edges
+  assert.equal(computeSliderValueFromPointer(150, 100, 100, 0, 1, 0.05, false), 0.5);
+  assert.equal(computeSliderValueFromPointer(40, 100, 100, -12, 12, 0.5, false), -12);
+  assert.equal(computeSliderValueFromPointer(260, 100, 100, -12, 12, 0.5, false), 12);
+
+  // RTL direction mirrors horizontal progress
+  assert.equal(computeSliderValueFromPointer(100, 100, 100, 0, 1, 0.05, true), 1);
+  assert.equal(computeSliderValueFromPointer(200, 100, 100, 0, 1, 0.05, true), 0);
+  assert.equal(computeSliderValueFromPointer(175, 100, 100, 0, 1, 0.05, true), 0.25);
+
+  // Zero/invalid rect width falls back cleanly to min
+  assert.equal(computeSliderValueFromPointer(120, 100, 0, 0.2, 1.5, 0.05, false), 0.2);
+
+  // Step rounding stays clean without floating-point artifacts
+  assert.equal(computeSliderValueFromPointer(133, 100, 100, 0, 1, 0.05, false), 0.35);
 });

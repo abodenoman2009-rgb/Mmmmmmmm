@@ -2,7 +2,7 @@ import type { MediaAsset } from '../types/studio';
 import { studioAudioEngine } from '../audio/audioEngine';
 import { computeWaveformPeaks, encodePcmWav } from '../audio/dspMath';
 
-const SUPPORTED_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'mp4', 'mov', 'webm'];
+const SUPPORTED_EXTENSIONS = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'mp4', 'mov', 'webm'];
 
 export function isSupportedMediaFile(file: File): boolean {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';

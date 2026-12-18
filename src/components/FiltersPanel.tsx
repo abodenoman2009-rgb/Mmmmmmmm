@@ -4,10 +4,16 @@ import {
   Bot,
   Building2,
   CircleDot,
+  Clapperboard,
+  Cpu,
+  Disc,
   Droplets,
   Feather,
+  Flame,
   Focus,
   Gauge,
+  Headphones,
+  Heart,
   Home,
   Laugh,
   Layers,
@@ -28,6 +34,8 @@ import {
   Sparkle,
   Sparkles,
   Speaker,
+  Square,
+  Star,
   Sun,
   Trash2,
   User,
@@ -40,8 +48,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { FILTERS_CATALOG } from '../audio/filtersCatalog';
+import {
+  FILTER_CATEGORIES,
+  FILTERS_CATALOG,
+  TONE_WEIGHT_PROFILES,
+} from '../audio/filtersCatalog';
 import { t } from '../i18n/translations';
+import { SmoothSlider } from './SmoothSlider';
 import type {
   CustomFilterPreset,
   DspParams,
@@ -83,6 +96,10 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Building2,
   Home,
   CircleDot,
+  Cpu,
+  Disc,
+  Headphones,
+  Clapperboard,
 };
 
 interface FiltersPanelProps {
@@ -92,13 +109,24 @@ interface FiltersPanelProps {
   onSearchOpenChange?: (open: boolean) => void;
   activeFilterIds: string[];
   filterIntensities: Record<string, number>;
+  activeToneProfileId: string | null;
+  toneStrength: number;
+  combineMode: boolean;
+  favoriteFilterIds: string[];
+  usageCounts: Record<string, number>;
+  previewingFilterId: string | null;
   effectiveParams: DspParams;
   bypassDsp: boolean;
   savedPresets: CustomFilterPreset[];
   onToggleFilter: (filterId: string) => void;
   onChangeIntensity: (filterId: string, value: number) => void;
+  onSelectToneProfile: (toneId: string | null) => void;
+  onChangeToneStrength: (value: number) => void;
+  onToggleCombineMode: () => void;
+  onToggleFavoriteFilter: (filterId: string) => void;
   onChangeManualParam: (key: keyof Omit<DspParams, 'eq' | 'limiterEnabled'>, value: number) => void;
   onPreviewFilter: (filterId: string) => void;
+  onStopPreview: () => void;
   onToggleBypass: () => void;
   onClearAllFilters: () => void;
   onSavePreset: (name: string) => void;
@@ -111,6 +139,8 @@ const PARAM_LABELS: Record<
   { ar: string; en: string; min: number; max: number; step: number; unit: string }
 > = {
   pitch: { ar: 'الطبقة الصوتية', en: 'Pitch', min: -12, max: 12, step: 0.5, unit: 'st' },
+  speed: { ar: 'سرعة التشغيل', en: 'Speed', min: 0.5, max: 2, step: 0.05, unit: 'x' },
+  stereoWidth: { ar: 'اتساع الستيريو / مونو', en: 'Stereo Width', min: 0, max: 2, step: 0.05, unit: '%' },
   bass: { ar: 'الباس', en: 'Bass', min: -12, max: 12, step: 0.5, unit: 'dB' },
   treble: { ar: 'التريبل', en: 'Treble', min: -12, max: 12, step: 0.5, unit: 'dB' },
   voiceClarity: { ar: 'وضوح الصوت', en: 'Voice Clarity', min: 0, max: 12, step: 0.5, unit: 'dB' },
@@ -133,6 +163,8 @@ const PARAM_LABELS: Record<
   volume: { ar: 'مستوى الصوت', en: 'Volume', min: 0, max: 2, step: 0.05, unit: '%' },
 };
 
+type ViewFilterTab = 'all' | 'featured' | 'popular' | 'favorites' | FilterCategory;
+
 export function FiltersPanel({
   lang,
   presetCategory = 'all',
@@ -140,13 +172,24 @@ export function FiltersPanel({
   onSearchOpenChange,
   activeFilterIds,
   filterIntensities,
+  activeToneProfileId,
+  toneStrength,
+  combineMode,
+  favoriteFilterIds,
+  usageCounts,
+  previewingFilterId,
   effectiveParams,
   bypassDsp,
   savedPresets,
   onToggleFilter,
   onChangeIntensity,
+  onSelectToneProfile,
+  onChangeToneStrength,
+  onToggleCombineMode,
+  onToggleFavoriteFilter,
   onChangeManualParam,
   onPreviewFilter,
+  onStopPreview,
   onToggleBypass,
   onClearAllFilters,
   onSavePreset,
@@ -154,7 +197,7 @@ export function FiltersPanel({
   onDeletePreset,
 }: FiltersPanelProps) {
   const copy = t(lang);
-  const [category, setCategory] = useState<'all' | FilterCategory | 'favorites'>(presetCategory);
+  const [category, setCategory] = useState<ViewFilterTab>(presetCategory);
   const [localSearchOpen, setLocalSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [presetName, setPresetName] = useState('');
@@ -172,18 +215,33 @@ export function FiltersPanel({
   }, [presetCategory]);
 
   const filteredList = useMemo(() => {
-    if (category === 'favorites') return [];
     const q = search.trim().toLowerCase();
-    return FILTERS_CATALOG.filter((f) => {
-      if (category !== 'all' && f.category !== category) return false;
+    let list = FILTERS_CATALOG.filter((f) => {
+      if (category === 'featured' && !f.featuredWeekly) return false;
+      if (category === 'favorites' && !favoriteFilterIds.includes(f.id)) return false;
+      if (
+        category !== 'all' &&
+        category !== 'featured' &&
+        category !== 'popular' &&
+        category !== 'favorites' &&
+        f.category !== category
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         f.nameAr.toLowerCase().includes(q) ||
         f.nameEn.toLowerCase().includes(q) ||
-        f.descriptionAr.toLowerCase().includes(q)
+        f.descriptionAr.toLowerCase().includes(q) ||
+        f.descriptionEn.toLowerCase().includes(q)
       );
     });
-  }, [category, search]);
+
+    if (category === 'popular') {
+      list = [...list].sort((a, b) => (usageCounts[b.id] ?? 0) - (usageCounts[a.id] ?? 0));
+    }
+    return list;
+  }, [category, search, favoriteFilterIds, usageCounts]);
 
   const focusedFilter: FilterDefinition | undefined =
     FILTERS_CATALOG.find((f) => f.id === focusedFilterId && activeFilterIds.includes(f.id)) ??
@@ -204,13 +262,15 @@ export function FiltersPanel({
     }
   };
 
-  const isOriginalHighlighted = activeFilterIds.length === 0 || bypassDsp;
+  const isOriginalHighlighted =
+    activeFilterIds.length === 0 && !activeToneProfileId && !bypassDsp;
+  const activeToneProfile = TONE_WEIGHT_PROFILES.find((p) => p.id === activeToneProfileId) ?? null;
 
   return (
     <div className="space-y-3">
       {/* Sub-toolbar matching CapCut editor sheet */}
       <div className="flex items-center justify-between gap-2 pb-1">
-        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
           {/* Search Icon Button */}
           <button
             type="button"
@@ -226,12 +286,14 @@ export function FiltersPanel({
             <Search className="w-4 h-4" />
           </button>
 
-          {/* Bookmark / Favorites Icon Button */}
+          {/* Favorites View Toggle */}
           <button
             type="button"
             aria-label={copy.favorites}
             aria-pressed={category === 'favorites'}
-            onClick={() => setCategory((prev) => (prev === 'favorites' ? presetCategory : 'favorites'))}
+            onClick={() =>
+              setCategory((prev) => (prev === 'favorites' ? presetCategory : 'favorites'))
+            }
             className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
               category === 'favorites'
                 ? 'bg-[#282A30] text-[#1AE1EE] ring-1 ring-[#1AE1EE]/60'
@@ -239,25 +301,81 @@ export function FiltersPanel({
             }`}
           >
             <Bookmark className="w-4 h-4" />
-            {savedPresets.length > 0 && (
+            {(savedPresets.length > 0 || favoriteFilterIds.length > 0) && (
               <span className="absolute -top-0.5 -end-0.5 h-3.5 min-w-3.5 rounded-full bg-[#1AE1EE] px-1 text-[9px] font-bold text-[#05080D] flex items-center justify-center">
-                {savedPresets.length}
+                {savedPresets.length + favoriteFilterIds.length}
               </span>
             )}
+          </button>
+
+          {/* Single vs Combine Mode Toggle */}
+          <button
+            type="button"
+            aria-pressed={combineMode}
+            onClick={onToggleCombineMode}
+            title={
+              lang === 'ar'
+                ? 'تبديل بين استبدال المؤثر تلقائياً أو دمج عدة مؤثرات'
+                : 'Toggle Single-Effect Replace vs Multi-Effect Stack'
+            }
+            className={`inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              combineMode
+                ? 'bg-[#1AE1EE] text-[#05080D]'
+                : 'bg-[#282A30] text-slate-200 hover:bg-[#32353E]'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{lang === 'ar' ? (combineMode ? 'دمج: مفعّل' : 'مؤثر واحد') : (combineMode ? 'Stack' : 'Single')}</span>
           </button>
 
           <span className="h-4 w-px bg-white/15 shrink-0" aria-hidden="true" />
 
           {/* Category Tabs */}
-          <div className="flex items-center gap-3 text-xs sm:text-sm font-medium" role="tablist" aria-label="Filter categories">
-            {(
-              [
-                { id: 'all', ar: 'الكل', en: 'All' },
-                { id: 'human', ar: 'بشرية', en: 'Human' },
-                { id: 'studio', ar: 'استوديو', en: 'Studio' },
-                { id: 'effects', ar: 'مؤثرات', en: 'Effects' },
-              ] as const
-            ).map((cat) => {
+          <div
+            className="flex items-center gap-2.5 text-xs font-medium"
+            role="tablist"
+            aria-label="Filter categories"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category === 'all'}
+              onClick={() => setCategory('all')}
+              className={`py-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                category === 'all' ? 'text-white font-semibold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {lang === 'ar' ? 'الكل' : 'All'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category === 'featured'}
+              onClick={() => setCategory('featured')}
+              className={`inline-flex items-center gap-1 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                category === 'featured'
+                  ? 'text-[#1AE1EE] font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Star className="w-3 h-3" />
+              <span>{lang === 'ar' ? 'مميز أسبوعياً' : 'Weekly'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={category === 'popular'}
+              onClick={() => setCategory('popular')}
+              className={`inline-flex items-center gap-1 py-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                category === 'popular'
+                  ? 'text-[#1AE1EE] font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Flame className="w-3 h-3" />
+              <span>{lang === 'ar' ? 'الأكثر استخداماً' : 'Most Used'}</span>
+            </button>
+            {FILTER_CATEGORIES.map((cat) => {
               const selected = category === cat.id;
               return (
                 <button
@@ -270,14 +388,14 @@ export function FiltersPanel({
                     selected ? 'text-white font-semibold' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {lang === 'ar' ? cat.ar : cat.en}
+                  {lang === 'ar' ? cat.nameAr : cat.nameEn}
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Right/End Quick Actions: A/B Compare & Reset */}
+        {/* Right/End Quick Action: A/B Compare */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -326,7 +444,72 @@ export function FiltersPanel({
         </div>
       )}
 
-      {/* Compact Active Filters Strip with 1-tap Preview & Sliders Toggle */}
+      {/* 9 Studio Tone & Weight Profiles Bar */}
+      <div className="rounded-xl border border-white/10 bg-[#22242A] p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-200">
+            {lang === 'ar' ? 'أوزان ونغمات الصوت' : 'Tone & Weight Profiles'}
+          </span>
+          {activeToneProfile && (
+            <div className="flex items-center gap-2 shrink-0">
+              <span id="tone-strength-label" className="text-[10px] text-slate-400">
+                {lang === 'ar' ? 'القوة:' : 'Strength:'}
+              </span>
+              <SmoothSlider
+                id="tone-strength-slider"
+                min={0.2}
+                max={1.5}
+                step={0.05}
+                value={toneStrength}
+                onChange={onChangeToneStrength}
+                ariaLabelledBy="tone-strength-label"
+                className="w-24"
+              />
+              <span dir="ltr" className="text-[10px] tabular-nums text-[#1AE1EE]">
+                {Math.round(toneStrength * 100)}%
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => onSelectToneProfile(null)}
+            aria-pressed={!activeToneProfileId}
+            className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+              !activeToneProfileId
+                ? 'bg-white text-[#05080D] font-bold'
+                : 'bg-[#282A30] text-slate-300 hover:bg-[#32353E]'
+            }`}
+          >
+            {lang === 'ar' ? 'متوازن' : 'Neutral'}
+          </button>
+          {TONE_WEIGHT_PROFILES.map((tp) => {
+            const selected = activeToneProfileId === tp.id;
+            const TpIcon = ICON_MAP[tp.iconName] ?? Sparkles;
+            return (
+              <button
+                key={tp.id}
+                type="button"
+                onClick={() => onSelectToneProfile(selected ? null : tp.id)}
+                aria-pressed={selected}
+                title={lang === 'ar' ? tp.descriptionAr : tp.descriptionEn}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  selected
+                    ? 'bg-[#1AE1EE] text-[#05080D] font-bold'
+                    : 'bg-[#282A30] text-slate-200 hover:bg-[#32353E]'
+                }`}
+              >
+                <TpIcon className="w-3 h-3 shrink-0" />
+                <span dir="ltr">{tp.nameEn}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Compact Active Filters Strip with Listen/Stop Preview & Sliders Toggle */}
       {activeFilterIds.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[#22242A] px-2.5 py-1.5 border border-white/5">
           {activeFilterIds.map((id) => {
@@ -368,11 +551,28 @@ export function FiltersPanel({
             <div className="ms-auto flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => onPreviewFilter(focusedFilter.id)}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#1AE1EE] px-2.5 py-1 text-[11px] font-bold text-[#05080D] hover:bg-[#3CEBF6]"
+                onClick={() =>
+                  previewingFilterId === focusedFilter.id
+                    ? onStopPreview()
+                    : onPreviewFilter(focusedFilter.id)
+                }
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  previewingFilterId === focusedFilter.id
+                    ? 'bg-red-500 text-white hover:bg-red-400'
+                    : 'bg-[#1AE1EE] text-[#05080D] hover:bg-[#3CEBF6]'
+                }`}
               >
-                <Play className="w-3 h-3 fill-current" />
-                <span>{copy.preview}</span>
+                {previewingFilterId === focusedFilter.id ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>{copy.stop}</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>{copy.preview}</span>
+                  </>
+                )}
               </button>
               <button
                 type="button"
@@ -419,11 +619,45 @@ export function FiltersPanel({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => onPreviewFilter(focusedFilter.id)}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#1AE1EE] px-2.5 py-1.5 text-[11px] font-bold text-[#05080D] hover:bg-[#3CEBF6]"
+                onClick={() => onToggleFavoriteFilter(focusedFilter.id)}
+                aria-pressed={favoriteFilterIds.includes(focusedFilter.id)}
+                aria-label={lang === 'ar' ? 'تفضيل الفلتر' : 'Favorite filter'}
+                className={`rounded-lg p-1.5 border border-white/10 ${
+                  favoriteFilterIds.includes(focusedFilter.id)
+                    ? 'bg-rose-500/20 text-rose-400 border-rose-400/40'
+                    : 'bg-[#282A30] text-slate-300 hover:text-white'
+                }`}
               >
-                <Play className="w-3 h-3 fill-current" />
-                <span>{copy.preview}</span>
+                <Heart
+                  className={`w-3.5 h-3.5 ${
+                    favoriteFilterIds.includes(focusedFilter.id) ? 'fill-current' : ''
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  previewingFilterId === focusedFilter.id
+                    ? onStopPreview()
+                    : onPreviewFilter(focusedFilter.id)
+                }
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
+                  previewingFilterId === focusedFilter.id
+                    ? 'bg-red-500 text-white hover:bg-red-400'
+                    : 'bg-[#1AE1EE] text-[#05080D] hover:bg-[#3CEBF6]'
+                }`}
+              >
+                {previewingFilterId === focusedFilter.id ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>{copy.stop}</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>{copy.preview}</span>
+                  </>
+                )}
               </button>
               <button
                 type="button"
@@ -449,24 +683,24 @@ export function FiltersPanel({
 
           {/* Intensity + Individual DSP Sliders */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5">
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               <div className="flex items-center justify-between text-[11px]">
-                <label htmlFor="focused-filter-intensity" className="text-slate-200 font-medium">
+                <span id="focused-filter-intensity-label" className="text-slate-200 font-medium">
                   {lang === 'ar' ? 'قوة الفلتر' : 'Filter Strength'}
-                </label>
+                </span>
                 <span dir="ltr" className="tabular-nums text-[#1AE1EE]">
                   {Math.round((filterIntensities[focusedFilter.id] ?? 1) * 100)}%
                 </span>
               </div>
-              <input
+              <SmoothSlider
                 id="focused-filter-intensity"
-                type="range"
                 min={0.2}
                 max={1.5}
                 step={0.05}
                 value={filterIntensities[focusedFilter.id] ?? 1}
-                onChange={(e) => onChangeIntensity(focusedFilter.id, Number(e.target.value))}
-                className="studio-slider w-full"
+                onChange={(val) => onChangeIntensity(focusedFilter.id, val)}
+                ariaLabelledBy="focused-filter-intensity-label"
+                className="w-full"
               />
             </div>
 
@@ -478,24 +712,24 @@ export function FiltersPanel({
                 meta.unit === '%' ? `${Math.round(val * 100)}%` : `${val.toFixed(1)} ${meta.unit}`;
 
               return (
-                <div key={key} className="space-y-1">
+                <div key={key} className="space-y-0.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <label htmlFor={`filter-param-${key}`} className="text-slate-200 font-medium">
+                    <span id={`filter-param-label-${key}`} className="text-slate-200 font-medium">
                       {lang === 'ar' ? meta.ar : meta.en}
-                    </label>
+                    </span>
                     <span dir="ltr" className="tabular-nums text-[#1AE1EE]">
                       {displayVal}
                     </span>
                   </div>
-                  <input
+                  <SmoothSlider
                     id={`filter-param-${key}`}
-                    type="range"
                     min={meta.min}
                     max={meta.max}
                     step={meta.step}
                     value={val}
-                    onChange={(e) => onChangeManualParam(key, Number(e.target.value))}
-                    className="studio-slider w-full"
+                    onChange={(next) => onChangeManualParam(key, next)}
+                    ariaLabelledBy={`filter-param-label-${key}`}
+                    className="w-full"
                   />
                 </div>
               );
@@ -504,9 +738,9 @@ export function FiltersPanel({
         </div>
       )}
 
-      {/* Main Content: Favorites View OR Compact CapCut-Style Tile Grid */}
-      {category === 'favorites' ? (
-        <div className="space-y-3">
+      {/* Main Content: Saved Combos + Favorite Filters + Tile Grid */}
+      {category === 'favorites' && (
+        <div className="space-y-3 pb-2">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -536,13 +770,7 @@ export function FiltersPanel({
             </button>
           </form>
 
-          {savedPresets.length === 0 ? (
-            <div className="rounded-xl bg-[#282A30]/70 p-6 text-center text-xs text-slate-400">
-              {lang === 'ar'
-                ? 'لا توجد توليفات مفضلة محفوظة بعد. اختر فلاترك المفضلة ثم احفظها هنا.'
-                : 'No saved favorite presets yet. Enable filters and save a preset above.'}
-            </div>
-          ) : (
+          {savedPresets.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {savedPresets.map((preset) => (
                 <div
@@ -577,51 +805,94 @@ export function FiltersPanel({
             </div>
           )}
         </div>
+      )}
+
+      {category === 'favorites' && filteredList.length === 0 && savedPresets.length === 0 ? (
+        <div className="rounded-xl bg-[#282A30]/70 p-6 text-center text-xs text-slate-400">
+          {lang === 'ar'
+            ? 'لا توجد فلاتر أو توليفات مفضلة بعد. اضغط على علامة القلب على أي فلتر أو احفظ توليفة أعلاه.'
+            : 'No favorite filters or presets yet. Tap the heart icon or save a combo above.'}
+        </div>
       ) : (
         <div className="grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-2">
           {/* Tile 0: Original / Bypass */}
-          <button
-            type="button"
-            onClick={() => {
-              onClearAllFilters();
-              setDrawerOpen(false);
-            }}
-            aria-pressed={isOriginalHighlighted}
-            className={`aspect-square rounded-xl bg-[#282A30] hover:bg-[#32353E] flex flex-col items-center justify-center p-2 transition-all ${
-              isOriginalHighlighted ? 'border-2 border-white shadow-md' : 'border border-white/5'
-            }`}
-          >
-            <span className="text-xs sm:text-[13px] font-semibold text-white">
-              {lang === 'ar' ? 'أصلي' : 'Original'}
-            </span>
-          </button>
+          {category !== 'favorites' && (
+            <button
+              type="button"
+              onClick={() => {
+                onClearAllFilters();
+                setDrawerOpen(false);
+              }}
+              aria-pressed={isOriginalHighlighted}
+              className={`aspect-square rounded-xl bg-[#282A30] hover:bg-[#32353E] flex flex-col items-center justify-center p-2 transition-all ${
+                isOriginalHighlighted ? 'border-2 border-white shadow-md' : 'border border-white/5'
+              }`}
+            >
+              <span className="text-xs sm:text-[13px] font-semibold text-white">
+                {lang === 'ar' ? 'أصلي' : 'Original'}
+              </span>
+            </button>
+          )}
 
-          {/* 32 Real DSP Filter Tiles */}
+          {/* Real DSP Filter Tiles */}
           {filteredList.map((filter) => {
             const isActive = activeFilterIds.includes(filter.id) && !bypassDsp;
+            const isFav = favoriteFilterIds.includes(filter.id);
             const IconComp = ICON_MAP[filter.iconName] ?? Sliders;
 
             return (
-              <button
+              <div
                 key={filter.id}
-                type="button"
-                aria-pressed={isActive}
-                title={`${filter.nameAr} — ${filter.nameEn}`}
-                onClick={() => handleTileClick(filter)}
-                className={`group relative aspect-square rounded-xl bg-[#282A30] hover:bg-[#32353E] flex flex-col items-center justify-center p-2 transition-all overflow-hidden ${
+                className={`group relative aspect-square rounded-xl bg-[#282A30] hover:bg-[#32353E] transition-all overflow-hidden ${
                   isActive ? 'border-2 border-white shadow-md' : 'border border-white/5'
                 }`}
               >
-                <div
-                  className={`flex flex-col items-center justify-center gap-1 transition-opacity ${
-                    isActive ? 'opacity-25' : 'opacity-100'
+                <button
+                  type="button"
+                  aria-pressed={isActive}
+                  title={`${filter.nameAr} — ${filter.descriptionAr}`}
+                  onClick={() => handleTileClick(filter)}
+                  className="w-full h-full flex flex-col items-center justify-center p-2"
+                >
+                  <div
+                    className={`flex flex-col items-center justify-center gap-1 transition-opacity ${
+                      isActive ? 'opacity-25' : 'opacity-100'
+                    }`}
+                  >
+                    <IconComp className="w-4 h-4 text-[#1AE1EE] shrink-0" />
+                    <span className="text-[11px] sm:text-xs font-medium text-slate-100 leading-tight text-center line-clamp-2">
+                      {lang === 'ar' ? filter.nameAr : filter.nameEn}
+                    </span>
+                  </div>
+                </button>
+
+                {/* Weekly star badge */}
+                {filter.featuredWeekly && !isActive && (
+                  <span
+                    title={lang === 'ar' ? 'مميز أسبوعياً' : 'Featured Weekly'}
+                    className="absolute top-1.5 start-1.5 text-amber-400 pointer-events-none"
+                  >
+                    <Star className="w-2.5 h-2.5 fill-current" />
+                  </span>
+                )}
+
+                {/* Favorite heart button */}
+                <button
+                  type="button"
+                  aria-label={`${isFav ? 'Unfavorite' : 'Favorite'} ${filter.nameEn}`}
+                  aria-pressed={isFav}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFavoriteFilter(filter.id);
+                  }}
+                  className={`absolute top-1 end-1 rounded-full p-1 transition-opacity ${
+                    isFav
+                      ? 'text-rose-400 opacity-100'
+                      : 'text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-rose-300'
                   }`}
                 >
-                  <IconComp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-medium text-slate-100 leading-tight text-center line-clamp-2">
-                    {lang === 'ar' ? filter.nameAr : filter.nameEn}
-                  </span>
-                </div>
+                  <Heart className={`w-3 h-3 ${isFav ? 'fill-current' : ''}`} />
+                </button>
 
                 {/* Centered white SlidersHorizontal icon overlay matching screenshot */}
                 {isActive && (
@@ -629,7 +900,7 @@ export function FiltersPanel({
                     <SlidersHorizontal className="w-6 h-6 text-white drop-shadow" />
                   </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>

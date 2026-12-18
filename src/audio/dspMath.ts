@@ -1,4 +1,4 @@
-import type { DspParams, EqBands, FilterDefinition } from '../types/studio';
+import type { DspParams, EqBands, FilterDefinition, ToneWeightProfile } from '../types/studio';
 
 export const DEFAULT_EQ: EqBands = {
   hz60: 0,
@@ -14,6 +14,7 @@ export const DEFAULT_DSP_PARAMS: DspParams = {
   treble: 0,
   pitch: 0,
   speed: 1,
+  stereoWidth: 1,
   echoMix: 0,
   echoDelay: 0.28,
   echoFeedback: 0.35,
@@ -22,7 +23,7 @@ export const DEFAULT_DSP_PARAMS: DspParams = {
   noiseReduction: 0,
   voiceClarity: 0,
   compressorAmount: 0,
-  limiterEnabled: false,
+  limiterEnabled: true,
   chorusMix: 0,
   chorusRate: 1.4,
   distortion: 0,
@@ -48,52 +49,89 @@ export function semitonesToRate(semitones: number): number {
   return Math.pow(2, clamp(semitones, -12, 12) / 12);
 }
 
+function mergeParamPatch(result: DspParams, p: Partial<DspParams>, scale: number) {
+  if (p.pitch !== undefined) result.pitch = clamp(result.pitch + p.pitch * scale, -12, 12);
+  if (p.bass !== undefined) result.bass = clamp(result.bass + p.bass * scale, -12, 12);
+  if (p.treble !== undefined) result.treble = clamp(result.treble + p.treble * scale, -12, 12);
+  if (p.stereoWidth !== undefined) {
+    result.stereoWidth = clamp(result.stereoWidth + (p.stereoWidth - 1) * scale, 0, 2);
+  }
+  if (p.voiceClarity !== undefined) result.voiceClarity = clamp(result.voiceClarity + p.voiceClarity * scale, 0, 12);
+  if (p.echoMix !== undefined) result.echoMix = clamp(Math.max(result.echoMix, p.echoMix * scale), 0, 1);
+  if (p.echoDelay !== undefined) result.echoDelay = clamp(p.echoDelay, 0.05, 0.85);
+  if (p.echoFeedback !== undefined) result.echoFeedback = clamp(p.echoFeedback * scale, 0, 0.78);
+  if (p.reverbMix !== undefined) result.reverbMix = clamp(Math.max(result.reverbMix, p.reverbMix * scale), 0, 1);
+  if (p.reverbDecay !== undefined) result.reverbDecay = clamp(p.reverbDecay, 0.3, 3.8);
+  if (p.noiseReduction !== undefined) result.noiseReduction = clamp(Math.max(result.noiseReduction, p.noiseReduction * scale), 0, 1);
+  if (p.compressorAmount !== undefined) result.compressorAmount = clamp(Math.max(result.compressorAmount, p.compressorAmount * scale), 0, 1);
+  if (p.limiterEnabled !== undefined) result.limiterEnabled = result.limiterEnabled || p.limiterEnabled;
+  if (p.chorusMix !== undefined) result.chorusMix = clamp(Math.max(result.chorusMix, p.chorusMix * scale), 0, 1);
+  if (p.chorusRate !== undefined) result.chorusRate = clamp(p.chorusRate, 0.2, 6);
+  if (p.distortion !== undefined) result.distortion = clamp(Math.max(result.distortion, p.distortion * scale), 0, 1);
+  if (p.ringModFreq !== undefined && p.ringModFreq > 0) result.ringModFreq = p.ringModFreq;
+  if (p.ringModMix !== undefined) result.ringModMix = clamp(Math.max(result.ringModMix, p.ringModMix * scale), 0, 1);
+  if (p.vibratoRate !== undefined && p.vibratoRate > 0) result.vibratoRate = p.vibratoRate;
+  if (p.vibratoDepth !== undefined) result.vibratoDepth = clamp(Math.max(result.vibratoDepth, p.vibratoDepth * scale), 0, 1);
+  if (p.highpassHz !== undefined) result.highpassHz = Math.max(result.highpassHz, p.highpassHz);
+  if (p.lowpassHz !== undefined) result.lowpassHz = Math.min(result.lowpassHz, p.lowpassHz);
+
+  if (p.eq) {
+    result.eq.hz60 = clamp(result.eq.hz60 + (p.eq.hz60 ?? 0) * scale, -12, 12);
+    result.eq.hz250 = clamp(result.eq.hz250 + (p.eq.hz250 ?? 0) * scale, -12, 12);
+    result.eq.hz1k = clamp(result.eq.hz1k + (p.eq.hz1k ?? 0) * scale, -12, 12);
+    result.eq.hz4k = clamp(result.eq.hz4k + (p.eq.hz4k ?? 0) * scale, -12, 12);
+    result.eq.hz12k = clamp(result.eq.hz12k + (p.eq.hz12k ?? 0) * scale, -12, 12);
+  }
+}
+
+export function applyToneWeightProfile(
+  base: DspParams,
+  toneProfile?: ToneWeightProfile | null,
+  toneStrength = 1
+): DspParams {
+  if (!toneProfile) return base;
+  const result: DspParams = {
+    ...base,
+    eq: { ...base.eq },
+  };
+  mergeParamPatch(result, toneProfile.params, clamp(toneStrength, 0, 1.5));
+  return result;
+}
+
 /**
- * Combines selected filter presets (weighted by intensity 0..1.5) with manual live overrides.
+ * Combines selected filter presets (weighted by intensity 0..1.5), an optional tone weight profile,
+ * and manual live overrides (exact overrides take precedence so sliders drag smoothly 1:1).
  */
 export function computeEffectiveDspParams(
   activeFilters: FilterDefinition[],
   intensities: Record<string, number>,
-  manual: DspParams
+  manual: DspParams,
+  toneProfile?: ToneWeightProfile | null,
+  toneStrength = 1,
+  manualOverrides?: Partial<Omit<DspParams, 'eq'>>
 ): DspParams {
-  const result: DspParams = {
+  const base: DspParams = {
     ...DEFAULT_DSP_PARAMS,
     ...manual,
+    stereoWidth: clamp(manual.stereoWidth ?? 1, 0, 2),
     eq: { ...DEFAULT_EQ, ...manual.eq },
   };
 
   for (const filter of activeFilters) {
     const scale = clamp(intensities[filter.id] ?? 1, 0.1, 1.5);
-    const p = filter.params;
+    mergeParamPatch(base, filter.params, scale);
+  }
 
-    if (p.pitch !== undefined) result.pitch = clamp(result.pitch + p.pitch * scale, -12, 12);
-    if (p.bass !== undefined) result.bass = clamp(result.bass + p.bass * scale, -12, 12);
-    if (p.treble !== undefined) result.treble = clamp(result.treble + p.treble * scale, -12, 12);
-    if (p.voiceClarity !== undefined) result.voiceClarity = clamp(result.voiceClarity + p.voiceClarity * scale, 0, 12);
-    if (p.echoMix !== undefined) result.echoMix = clamp(Math.max(result.echoMix, p.echoMix * scale), 0, 1);
-    if (p.echoDelay !== undefined) result.echoDelay = clamp(p.echoDelay, 0.05, 0.85);
-    if (p.echoFeedback !== undefined) result.echoFeedback = clamp(p.echoFeedback * scale, 0, 0.78);
-    if (p.reverbMix !== undefined) result.reverbMix = clamp(Math.max(result.reverbMix, p.reverbMix * scale), 0, 1);
-    if (p.reverbDecay !== undefined) result.reverbDecay = clamp(p.reverbDecay, 0.3, 3.8);
-    if (p.noiseReduction !== undefined) result.noiseReduction = clamp(Math.max(result.noiseReduction, p.noiseReduction * scale), 0, 1);
-    if (p.compressorAmount !== undefined) result.compressorAmount = clamp(Math.max(result.compressorAmount, p.compressorAmount * scale), 0, 1);
-    if (p.limiterEnabled) result.limiterEnabled = true;
-    if (p.chorusMix !== undefined) result.chorusMix = clamp(Math.max(result.chorusMix, p.chorusMix * scale), 0, 1);
-    if (p.chorusRate !== undefined) result.chorusRate = clamp(p.chorusRate, 0.2, 6);
-    if (p.distortion !== undefined) result.distortion = clamp(Math.max(result.distortion, p.distortion * scale), 0, 1);
-    if (p.ringModFreq !== undefined && p.ringModFreq > 0) result.ringModFreq = p.ringModFreq;
-    if (p.ringModMix !== undefined) result.ringModMix = clamp(Math.max(result.ringModMix, p.ringModMix * scale), 0, 1);
-    if (p.vibratoRate !== undefined && p.vibratoRate > 0) result.vibratoRate = p.vibratoRate;
-    if (p.vibratoDepth !== undefined) result.vibratoDepth = clamp(Math.max(result.vibratoDepth, p.vibratoDepth * scale), 0, 1);
-    if (p.highpassHz !== undefined) result.highpassHz = Math.max(result.highpassHz, p.highpassHz);
-    if (p.lowpassHz !== undefined) result.lowpassHz = Math.min(result.lowpassHz, p.lowpassHz);
+  const result = applyToneWeightProfile(base, toneProfile, toneStrength);
 
-    if (p.eq) {
-      result.eq.hz60 = clamp(result.eq.hz60 + (p.eq.hz60 ?? 0) * scale, -12, 12);
-      result.eq.hz250 = clamp(result.eq.hz250 + (p.eq.hz250 ?? 0) * scale, -12, 12);
-      result.eq.hz1k = clamp(result.eq.hz1k + (p.eq.hz1k ?? 0) * scale, -12, 12);
-      result.eq.hz4k = clamp(result.eq.hz4k + (p.eq.hz4k ?? 0) * scale, -12, 12);
-      result.eq.hz12k = clamp(result.eq.hz12k + (p.eq.hz12k ?? 0) * scale, -12, 12);
+  if (manualOverrides) {
+    for (const [k, v] of Object.entries(manualOverrides)) {
+      if (v === undefined) continue;
+      if (k === 'limiterEnabled') {
+        result.limiterEnabled = Boolean(v);
+      } else {
+        (result as unknown as Record<string, number>)[k] = v as number;
+      }
     }
   }
 
@@ -167,12 +205,16 @@ export function createDistortionCurve(amount: number): Float32Array<ArrayBuffer>
 }
 
 /**
- * Encodes multi-channel Float32 PCM arrays into a standard 16-bit RIFF WAV byte buffer.
+ * Encodes multi-channel Float32 PCM arrays into a standard 16-bit or 24-bit RIFF WAV byte buffer.
  */
-export function encodePcmWav(channels: Float32Array[], sampleRate: number): Uint8Array {
+export function encodePcmWav(
+  channels: Float32Array[],
+  sampleRate: number,
+  bitDepth: 16 | 24 = 16
+): Uint8Array {
   const numChannels = Math.max(1, Math.min(2, channels.length));
   const numFrames = channels[0]?.length ?? 0;
-  const bytesPerSample = 2;
+  const bytesPerSample = bitDepth === 24 ? 3 : 2;
   const blockAlign = numChannels * bytesPerSample;
   const dataSize = numFrames * blockAlign;
   const buffer = new ArrayBuffer(44 + dataSize);
@@ -194,7 +236,7 @@ export function encodePcmWav(channels: Float32Array[], sampleRate: number): Uint
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * blockAlign, true);
   view.setUint16(32, blockAlign, true);
-  view.setUint16(34, 16, true);
+  view.setUint16(34, bitDepth, true);
   writeStr(36, 'data');
   view.setUint32(40, dataSize, true);
 
@@ -202,8 +244,16 @@ export function encodePcmWav(channels: Float32Array[], sampleRate: number): Uint
   for (let i = 0; i < numFrames; i++) {
     for (let ch = 0; ch < numChannels; ch++) {
       const sample = clamp(channels[ch]?.[i] ?? channels[0]?.[i] ?? 0, -1, 1);
-      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-      offset += 2;
+      if (bitDepth === 24) {
+        const val = sample < 0 ? Math.round(sample * 0x800000) : Math.round(sample * 0x7fffff);
+        view.setUint8(offset, val & 0xff);
+        view.setUint8(offset + 1, (val >> 8) & 0xff);
+        view.setUint8(offset + 2, (val >> 16) & 0xff);
+        offset += 3;
+      } else {
+        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+        offset += 2;
+      }
     }
   }
 

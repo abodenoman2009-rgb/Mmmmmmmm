@@ -1,4 +1,43 @@
-import type { TimelineClip, TimelineTrack } from '../types/studio';
+import type { RepeatMode, TimelineClip, TimelineTrack } from '../types/studio';
+
+export function getNextRepeatMode(current: RepeatMode): RepeatMode {
+  if (current === 'off') return 'infinite';
+  if (current === 'infinite') return 'once';
+  return 'off';
+}
+
+export function resolvePlaybackEndAction(
+  repeatMode: RepeatMode,
+  completedLoops: number
+): { action: 'loop' | 'stop'; nextCompletedLoops: number } {
+  if (repeatMode === 'infinite') {
+    return { action: 'loop', nextCompletedLoops: completedLoops + 1 };
+  }
+  if (repeatMode === 'once' && completedLoops < 1) {
+    return { action: 'loop', nextCompletedLoops: completedLoops + 1 };
+  }
+  return { action: 'stop', nextCompletedLoops: 0 };
+}
+
+export function computeSliderValueFromPointer(
+  clientX: number,
+  rectLeft: number,
+  rectWidth: number,
+  min: number,
+  max: number,
+  step: number,
+  isRtl = false
+): number {
+  if (!Number.isFinite(rectWidth) || rectWidth <= 0) return min;
+  const rawRatio = (clientX - rectLeft) / rectWidth;
+  const ratio = Math.max(0, Math.min(1, isRtl ? 1 - rawRatio : rawRatio));
+  const rawValue = min + ratio * (max - min);
+  const safeStep = step > 0 ? step : 0.01;
+  const stepped = Math.round((rawValue - min) / safeStep) * safeStep + min;
+  const clamped = Math.max(min, Math.min(max, stepped));
+  const decimals = (safeStep.toString().split('.')[1] || '').length;
+  return Number(clamped.toFixed(Math.min(6, decimals + 1)));
+}
 
 export function createDefaultTracks(): TimelineTrack[] {
   return [

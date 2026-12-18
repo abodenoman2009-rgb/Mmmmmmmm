@@ -34,10 +34,13 @@ interface DspGraph {
   chorusWetGain: GainNode;
   convolver: ConvolverNode;
   reverbWetGain: GainNode;
+  stereoSum: GainNode;
+  msWidthGain: GainNode;
   masterGain: GainNode;
   bypassDryGain: GainNode;
   processedWetGain: GainNode;
   lastDecay: number;
+  lastDistortion: number;
 }
 
 export class StudioAudioEngine {
@@ -45,7 +48,11 @@ export class StudioAudioEngine {
   private workletReady = false;
   private liveGraph: DspGraph | null = null;
   private analyser: AnalyserNode | null = null;
-  private activeSources: Array<{ stop: () => void; disconnect: () => void }> = [];
+  private activeSources: Array<{
+    source: AudioBufferSourceNode;
+    stop: () => void;
+    disconnect: () => void;
+  }> = [];
   private decodedBufferCache = new Map<string, AudioBuffer>();
   private currentParams: DspParams = { ...DEFAULT_DSP_PARAMS };
   private isBypassed = false;
@@ -53,7 +60,11 @@ export class StudioAudioEngine {
   async ensureContext(): Promise<AudioContext> {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      try {
+        this.ctx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+      } catch {
+        this.ctx = new AudioCtx();
+      }
     }
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
@@ -218,11 +229,52 @@ export class StudioAudioEngine {
     compressor.connect(chorusDelay);
     compressor.connect(convolver);
 
+    const stereoSum = ctx.createGain();
+    stereoSum.channelCount = 2;
+    stereoSum.channelCountMode = 'explicit';
+    stereoSum.channelInterpretation = 'speakers';
+
+    // Mid/Side Stereo Width Matrix (0 = Mono, 1 = Stereo, 2 = 200% Wide)
+    const msSplitter = ctx.createChannelSplitter(2);
+    const msMerger = ctx.createChannelMerger(2);
+    const midGainL = ctx.createGain();
+    const midGainR = ctx.createGain();
+    midGainL.gain.value = 0.5;
+    midGainR.gain.value = 0.5;
+    const midSum = ctx.createGain();
+
+    const sideInL = ctx.createGain();
+    const sideInR = ctx.createGain();
+    sideInL.gain.value = 0.5;
+    sideInR.gain.value = -0.5;
+    const msWidthGain = ctx.createGain();
+    msWidthGain.gain.value = 1;
+    const sideInvert = ctx.createGain();
+    sideInvert.gain.value = -1;
+
+    stereoSum.connect(msSplitter);
+    msSplitter.connect(midGainL, 0);
+    msSplitter.connect(midGainR, 1);
+    midGainL.connect(midSum);
+    midGainR.connect(midSum);
+
+    msSplitter.connect(sideInL, 0);
+    msSplitter.connect(sideInR, 1);
+    sideInL.connect(msWidthGain);
+    sideInR.connect(msWidthGain);
+    msWidthGain.connect(sideInvert);
+
+    midSum.connect(msMerger, 0, 0);
+    msWidthGain.connect(msMerger, 0, 0);
+    midSum.connect(msMerger, 0, 1);
+    sideInvert.connect(msMerger, 0, 1);
+
     const masterGain = ctx.createGain();
-    dryGain.connect(limiter);
-    echoWetGain.connect(limiter);
-    chorusWetGain.connect(limiter);
-    reverbWetGain.connect(limiter);
+    dryGain.connect(stereoSum);
+    echoWetGain.connect(stereoSum);
+    chorusWetGain.connect(stereoSum);
+    reverbWetGain.connect(stereoSum);
+    msMerger.connect(limiter);
     limiter.connect(masterGain);
     masterGain.connect(processedWetGain);
     processedWetGain.connect(output);
@@ -255,10 +307,13 @@ export class StudioAudioEngine {
       chorusWetGain,
       convolver,
       reverbWetGain,
+      stereoSum,
+      msWidthGain,
       masterGain,
       bypassDryGain,
       processedWetGain,
       lastDecay: 1.4,
+      lastDistortion: 0,
     };
   }
 
@@ -266,7 +321,7 @@ export class StudioAudioEngine {
     const now = graph.ctx.currentTime;
     const setSmooth = (param: AudioParam, val: number) => {
       try {
-        param.setTargetAtTime(val, now, 0.015);
+        param.setTargetAtTime(val, now, 0.012);
       } catch {
         param.value = val;
       }
@@ -303,7 +358,11 @@ export class StudioAudioEngine {
     setSmooth(graph.eq4k.gain, clamp(params.eq.hz4k, -12, 12));
     setSmooth(graph.eq12k.gain, clamp(params.eq.hz12k, -12, 12));
 
-    graph.waveShaper.curve = createDistortionCurve(params.distortion);
+    const nextDist = clamp(params.distortion, 0, 1);
+    if (Math.abs(graph.lastDistortion - nextDist) > 0.005) {
+      graph.lastDistortion = nextDist;
+      graph.waveShaper.curve = createDistortionCurve(nextDist);
+    }
 
     const compAmt = clamp(params.compressorAmount, 0, 1);
     setSmooth(graph.compressor.threshold, -6 - compAmt * 26);
@@ -338,6 +397,7 @@ export class StudioAudioEngine {
       graph.convolver.buffer = irBuf;
     }
     setSmooth(graph.reverbWetGain.gain, clamp(params.reverbMix, 0, 1));
+    setSmooth(graph.msWidthGain.gain, clamp(params.stereoWidth ?? 1, 0, 2));
     setSmooth(graph.masterGain.gain, clamp(params.volume, 0, 2));
   }
 
@@ -346,6 +406,20 @@ export class StudioAudioEngine {
     this.isBypassed = bypass;
     if (this.liveGraph) {
       this.applyParamsToGraph(this.liveGraph, params, bypass);
+    }
+    this.updateLiveSpeed(params.speed);
+  }
+
+  updateLiveSpeed(speed: number) {
+    if (!this.ctx) return;
+    const safeSpeed = clamp(speed, 0.5, 2.0);
+    const now = this.ctx.currentTime;
+    for (const item of this.activeSources) {
+      try {
+        item.source.playbackRate.setTargetAtTime(safeSpeed, now, 0.02);
+      } catch {
+        item.source.playbackRate.value = safeSpeed;
+      }
     }
   }
 
@@ -386,7 +460,8 @@ export class StudioAudioEngine {
     buffer: AudioBuffer,
     offsetSec = 0,
     useDspGraph = true,
-    playbackRate = 1
+    playbackRate = 1,
+    onEnded?: () => void
   ): Promise<void> {
     const ctx = await this.ensureContext();
     this.stopAllPlayback();
@@ -401,29 +476,34 @@ export class StudioAudioEngine {
       source.connect(ctx.destination);
     }
 
-    source.start(0, clamp(offsetSec, 0, Math.max(0, buffer.duration - 0.05)));
-    this.activeSources.push({
+    const entry = {
+      source,
       stop: () => source.stop(),
       disconnect: () => source.disconnect(),
-    });
+    };
+    source.onended = () => {
+      this.activeSources = this.activeSources.filter((s) => s !== entry);
+      onEnded?.();
+    };
+
+    source.start(0, clamp(offsetSec, 0, Math.max(0, buffer.duration - 0.05)));
+    this.activeSources.push(entry);
   }
 
-  /**
-   * Schedules multi-track timeline playback starting from `playheadSec`.
-   */
-  async playTimeline(
+  private scheduleTimelineSources(
+    ctx: AudioContext,
     tracks: TimelineTrack[],
     clips: TimelineClip[],
     getBuffer: (assetId: string) => AudioBuffer | undefined,
     playheadSec: number,
     speed: number,
-    skipVideoAudioIfHtmlVideoHandlesIt = false
-  ): Promise<void> {
-    const ctx = await this.ensureContext();
+    skipVideoAudioIfHtmlVideoHandlesIt = false,
+    lookaheadSec = 0.03
+  ): void {
     this.stopAllPlayback();
 
     const anySolo = tracks.some((t) => t.solo);
-    const now = ctx.currentTime + 0.03;
+    const now = ctx.currentTime + lookaheadSec;
     const safeSpeed = clamp(speed, 0.5, 2.0);
 
     for (const track of tracks) {
@@ -478,6 +558,7 @@ export class StudioAudioEngine {
 
         source.start(startAt, bufferOffset, Math.max(0.01, clip.duration - startOffsetInClip));
         this.activeSources.push({
+          source,
           stop: () => source.stop(),
           disconnect: () => {
             source.disconnect();
@@ -486,6 +567,58 @@ export class StudioAudioEngine {
         });
       }
     }
+  }
+
+  /**
+   * Synchronously restarts multi-track timeline playback from cached buffers without
+   * awaiting context setup or resetting the live DSP graph (gapless loop wrap).
+   */
+  playTimelineImmediate(
+    tracks: TimelineTrack[],
+    clips: TimelineClip[],
+    getBuffer: (assetId: string) => AudioBuffer | undefined,
+    playheadSec: number,
+    speed: number,
+    skipVideoAudioIfHtmlVideoHandlesIt = false
+  ): boolean {
+    if (!this.ctx || this.ctx.state !== 'running') {
+      return false;
+    }
+    this.scheduleTimelineSources(
+      this.ctx,
+      tracks,
+      clips,
+      getBuffer,
+      playheadSec,
+      speed,
+      skipVideoAudioIfHtmlVideoHandlesIt,
+      0.005
+    );
+    return true;
+  }
+
+  /**
+   * Schedules multi-track timeline playback starting from `playheadSec`.
+   */
+  async playTimeline(
+    tracks: TimelineTrack[],
+    clips: TimelineClip[],
+    getBuffer: (assetId: string) => AudioBuffer | undefined,
+    playheadSec: number,
+    speed: number,
+    skipVideoAudioIfHtmlVideoHandlesIt = false
+  ): Promise<void> {
+    const ctx = await this.ensureContext();
+    this.scheduleTimelineSources(
+      ctx,
+      tracks,
+      clips,
+      getBuffer,
+      playheadSec,
+      speed,
+      skipVideoAudioIfHtmlVideoHandlesIt,
+      0.03
+    );
   }
 
   getMeterLevels(): { rms: number; peak: number; bins: Uint8Array } {
@@ -524,7 +657,7 @@ export class StudioAudioEngine {
     params: DspParams,
     bypass: boolean
   ): Promise<AudioBuffer> {
-    const sampleRate = 44100;
+    const sampleRate = 48000;
     const speed = clamp(params.speed, 0.5, 2.0);
     let maxEnd = 0;
     for (const track of tracks) {

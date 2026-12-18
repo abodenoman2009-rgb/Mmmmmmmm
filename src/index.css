@@ -63,6 +63,38 @@ input[type="range"].studio-slider:focus-visible {
   outline-offset: 2px;
 }
 
+/* Pointer-captured smooth slider (touch-friendly on iOS/Android & desktop) */
+.studio-smooth-slider {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.studio-smooth-thumb {
+  transform: translate(-50%, -50%);
+}
+
+[dir="rtl"] .studio-smooth-slider:not([dir="ltr"]) .studio-smooth-thumb {
+  transform: translate(50%, -50%);
+}
+
+[dir="rtl"] [dir="ltr"] .studio-smooth-slider:not([dir="rtl"]) .studio-smooth-thumb {
+  transform: translate(-50%, -50%);
+}
+
+.studio-smooth-thumb[data-dragging="true"] {
+  transform: translate(-50%, -50%) scale(1.25);
+}
+
+[dir="rtl"] .studio-smooth-slider:not([dir="ltr"]) .studio-smooth-thumb[data-dragging="true"] {
+  transform: translate(50%, -50%) scale(1.25);
+}
+
+[dir="rtl"] [dir="ltr"] .studio-smooth-slider:not([dir="rtl"]) .studio-smooth-thumb[data-dragging="true"] {
+  transform: translate(-50%, -50%) scale(1.25);
+}
+
 /* Custom subtle studio scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
